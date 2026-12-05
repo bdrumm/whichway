@@ -185,7 +185,7 @@
 "route_id": "E",
 "stop_id": "A32S",
 "at_stop": "A31S",
-"at_ts": 1793602650.0,
+"at_ts": 1793602560.0,
 "stops_ahead": 1,
 "eta_ts": 1793602800.0
 },
@@ -196,7 +196,7 @@
 "route_id": "A",
 "stop_id": "A34S",
 "at_stop": "A32S",
-"at_ts": 1793602715.0,
+"at_ts": 1793602710.0,
 "stops_ahead": 2,
 "eta_ts": 1793603015.0
 },

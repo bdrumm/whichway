@@ -64,8 +64,12 @@ def trip_updates_frame(feed: rt.FeedMessage, feed_name: str = "", snapshot_ts: f
         tu = ent.trip_update
         trip = tu.trip
         rel = rt.TripDescriptor.ScheduleRelationship.Name(trip.schedule_relationship) if trip.HasField("schedule_relationship") else "SCHEDULED"
+        if rel in ("CANCELED", "DELETED"):
+            continue
         nyct = nyct_ext.trip_fields(trip)
         for stu in tu.stop_time_update:
+            if stu.HasField("schedule_relationship") and stu.schedule_relationship == rt.TripUpdate.StopTimeUpdate.SKIPPED:
+                continue
             arr = float(stu.arrival.time) if stu.HasField("arrival") and stu.arrival.time else None
             dep = float(stu.departure.time) if stu.HasField("departure") and stu.departure.time else None
             tracks = nyct_ext.stop_fields(stu)
@@ -153,12 +157,19 @@ def encode_trip_updates(trips: Iterable[dict], feed_ts: float) -> bytes:
         tu.trip.route_id = t["route_id"]
         if t.get("start_date"):
             tu.trip.start_date = t["start_date"]
+        if t.get("schedule_relationship"):
+            tu.trip.schedule_relationship = rt.TripDescriptor.ScheduleRelationship.Value(t["schedule_relationship"])
         if t.get("train_id") or t.get("is_assigned") is not None:
             nyct_ext.set_trip_fields(tu.trip, t.get("train_id"), t.get("is_assigned"))
         tracks = t.get("tracks") or {}
-        for i, (stop_id, arr, dep) in enumerate(t["stops"]):
+        skipped = set(t.get("skipped_stops") or ())
+        for i, stop_spec in enumerate(t["stops"]):
+            stop_id, arr, dep = stop_spec[:3]
+            stu_rel = stop_spec[3] if len(stop_spec) > 3 else ("SKIPPED" if stop_id in skipped else None)
             stu = tu.stop_time_update.add()
             stu.stop_id = stop_id
+            if stu_rel:
+                stu.schedule_relationship = rt.TripUpdate.StopTimeUpdate.ScheduleRelationship.Value(stu_rel)
             if t.get("with_sequence"):
                 stu.stop_sequence = i + 1
             if arr is not None:

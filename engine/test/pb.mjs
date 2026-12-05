@@ -41,6 +41,7 @@ export function encodeFeed({ trips = [], feedTs = 0, extraEntities = [] } = {}) 
       if (arr != null) stu = stu.concat(bytes(2, int(2, arr)));
       if (dep != null) stu = stu.concat(bytes(3, int(2, dep)));
       if (stopId != null) stu = stu.concat(str(4, stopId));
+      if (ext && ext.schedule_relationship != null) stu = stu.concat(int(5, ext.schedule_relationship));
       if (ext && (ext.sched_track || ext.actual_track)) {
         let e = [];
         if (ext.sched_track) e = e.concat(str(1, ext.sched_track));

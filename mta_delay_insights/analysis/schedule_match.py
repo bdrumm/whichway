@@ -17,16 +17,25 @@ import numpy as np
 import pandas as pd
 
 from .. import config
-from ..sources.gtfs_static import NY_TZ, StaticGTFS, rt_trip_stem, rt_trip_suffix
+from ..sources.gtfs_static import NY_TZ, StaticGTFS, origin_time_seconds, rt_trip_stem, rt_trip_suffix
 
 MATCH_COLUMNS = ["sched_arrival_ts", "sched_trip_id", "sched_headway_sec", "lateness_sec", "match_method"]
 
 
-def service_date_of(arrival_ts: float, start_date: str | None) -> date:
+def service_date_of(arrival_ts: float, start_date: str | None, trip_id: str | None = None) -> date:
     if isinstance(start_date, str) and len(start_date) == 8 and start_date.isdigit():
-        return date(int(start_date[:4]), int(start_date[4:6]), int(start_date[6:]))
+        sd = date(int(start_date[:4]), int(start_date[4:6]), int(start_date[6:]))
+        # MTA >24:00 trips (e.g. 144100_2..N14R) carry the calendar start_date in GTFS-RT even though
+        # static GTFS schedules them on the previous service day (24:01+); shift back when arriving 00:00-06:00.
+        if trip_id is not None:
+            orig = origin_time_seconds(str(trip_id))
+            if orig is not None and orig >= 86400:
+                local = datetime.fromtimestamp(float(arrival_ts), NY_TZ)
+                if local.date() == sd and local.hour < 6:
+                    return sd - timedelta(days=1)
+        return sd
     # Fall back: service day rolls over at 03:00 local, like MTA operations.
-    local = datetime.fromtimestamp(arrival_ts, NY_TZ) - timedelta(hours=3)
+    local = datetime.fromtimestamp(float(arrival_ts), NY_TZ) - timedelta(hours=3)
     return local.date()
 
 
@@ -39,14 +48,33 @@ def match_arrivals(arrivals: pd.DataFrame, static: StaticGTFS, tolerance_sec: in
             out[c] = np.nan if c != "match_method" else None
         return out
     arr = arrivals.copy()
-    arr["service_date"] = [service_date_of(t, s) for t, s in zip(arr["arrival_ts"], arr.get("start_date", [None] * len(arr)))]
+    starts = arr["start_date"] if "start_date" in arr.columns else [None] * len(arr)
+    arr["service_date"] = [service_date_of(t, s, tid) for t, s, tid in zip(arr["arrival_ts"], starts, arr["trip_id"])]
     arr["_suffix"] = arr["trip_id"].map(rt_trip_suffix)
     arr["_stem"] = arr["trip_id"].map(rt_trip_stem)
     pieces = []
     for (sd, stop_id), grp in arr.groupby(["service_date", "stop_id"], sort=False):
         sched = static.scheduled_stop_events(stop_id, sd, route_ids=sorted(grp["route_id"].dropna().unique()))
         pieces.append(_match_group(grp, sched, tol))
-    out = pd.concat(pieces).sort_values("arrival_ts")
+    out = pd.concat(pieces)
+    # Safety check for >24:00 trips arriving after 06:00 or non-standard ids: if a trip_id/stem match is ~-86400 s
+    # (-24 h), re-check against service_date - 1 day and keep the match if it resolves the 24 h offset.
+    bad_24h = out["match_method"].isin(["trip_id", "trip_stem"]) & ((out["lateness_sec"] + 86400.0).abs() < 7200.0)
+    if bad_24h.any():
+        retry = out.loc[bad_24h].copy()
+        retry["service_date"] = retry["service_date"].map(lambda d: d - timedelta(days=1))
+        for (sd_prev, stop_id), grp in retry.groupby(["service_date", "stop_id"], sort=False):
+            sched_prev = static.scheduled_stop_events(stop_id, sd_prev, route_ids=sorted(grp["route_id"].dropna().unique()))
+            if sched_prev.empty:
+                continue
+            rem = _match_group(grp, sched_prev, tol)
+            better = rem["lateness_sec"].notna() & (rem["lateness_sec"].abs() < out.loc[rem.index, "lateness_sec"].abs())
+            if better.any():
+                idx = rem.index[better]
+                out.loc[idx, "service_date"] = sd_prev
+                for c in MATCH_COLUMNS:
+                    out.loc[idx, c] = rem.loc[idx, c]
+    out = out.sort_values("arrival_ts")
     return out.drop(columns=["_suffix", "_stem"]).reset_index(drop=True)
 
 

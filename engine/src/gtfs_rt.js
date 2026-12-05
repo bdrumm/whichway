@@ -51,7 +51,8 @@ function skipGroup(buf, pos, end, field) {
 
 const str = (buf, r) => (Array.isArray(r) ? TD.decode(buf.subarray(r[0], r[1])) : null);
 const STATUS = ["INCOMING_AT", "STOPPED_AT", "IN_TRANSIT_TO"];
-const REL = ["SCHEDULED", "ADDED", "UNSCHEDULED", "CANCELED"];
+const REL = { 0: "SCHEDULED", 1: "ADDED", 2: "UNSCHEDULED", 3: "CANCELED", 5: "REPLACEMENT", 6: "DUPLICATED", 7: "DELETED", 8: "NEW" };
+const STU_REL = ["SCHEDULED", "SKIPPED", "NO_DATA", "UNSCHEDULED"];
 
 function parseTrip(buf, r) {
   const t = { trip_id: "", start_date: "", route_id: "", train_id: null, is_assigned: null, schedule_relationship: null };
@@ -73,10 +74,11 @@ function parseTripUpdate(buf, r) {
     if (f === 1 && Array.isArray(v)) tu.trip = parseTrip(buf, v);
     else if (f === 4) tu.timestamp = v;
     else if (f === 2 && Array.isArray(v)) {
-      const s = { stop_id: "", stop_sequence: null, arrival: null, departure: null, sched_track: null, actual_track: null };
+      const s = { stop_id: "", stop_sequence: null, arrival: null, departure: null, sched_track: null, actual_track: null, schedule_relationship: null };
       for (const [sf, sv] of decodeFields(buf, v[0], v[1])) {
         if (sf === 4) s.stop_id = str(buf, sv) ?? "";
         else if (sf === 1 && typeof sv === "number") s.stop_sequence = sv;
+        else if (sf === 5 && typeof sv === "number") s.schedule_relationship = STU_REL[sv] || String(sv);
         else if ((sf === 2 || sf === 3) && Array.isArray(sv)) {
           for (const [ef, ev] of decodeFields(buf, sv[0], sv[1])) if (ef === 2 && typeof ev === "number") { if (sf === 2) s.arrival = ev; else s.departure = ev; }
         } else if (sf === 1001 && Array.isArray(sv)) {
@@ -130,7 +132,10 @@ export function tripUpdatesFrame(feed, feedName = "", snapshotTs = null) {
   const rows = [];
   for (const tu of feed.trips) {
     const trip = tu.trip || { trip_id: "", start_date: "", route_id: "", train_id: null, is_assigned: null, schedule_relationship: null };
+    const rel = trip.schedule_relationship || "SCHEDULED";
+    if (rel === "CANCELED" || rel === "DELETED") continue;
     for (const stu of tu.stops) {
+      if (stu.schedule_relationship === "SKIPPED") continue;
       const arr = stu.arrival ? num(stu.arrival) : null;
       const dep = stu.departure ? num(stu.departure) : null;
       rows.push({

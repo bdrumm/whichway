@@ -17,6 +17,7 @@ tried the same way; failing that, the newest version by start date is used and t
 from __future__ import annotations
 
 import argparse
+from collections import OrderedDict
 import hashlib
 import json
 import logging
@@ -24,6 +25,7 @@ import os
 import re
 import shutil
 import sys
+import threading
 import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -256,6 +258,147 @@ def list_versions(cache: Path) -> list[dict]:
     sel = (idx.get("selected") or {}).get("version")
     return [{"version": n, **{k: v.get(k) for k in ("start", "end", "source", "fetched_iso", "size", "pushed")}, "selected": n == sel}
             for n, v in sorted(idx["versions"].items(), key=lambda nv: (nv[1].get("start") or "", nv[0]))]
+
+
+class GTFSCache:
+    """Resolve and cache ``StaticGTFS`` schedules per service date from a multi-pick ``cache_dir``.
+
+    Uses :func:`select` to pick the covering GTFS zip for each ``service_date`` (reading ``index.json`` plus any
+    unindexed ``*.zip`` files in ``cache_dir``), and keeps an in-memory LRU cache of loaded ``StaticGTFS`` instances
+    so multi-month training and bundling load each pick once. Callable directly as ``cache(sd) -> StaticGTFS``.
+    """
+
+    def __init__(self, cache_dir: str | Path | None, fallback_zip: str | Path | StaticGTFS | None = None,
+                 max_cached: int | None = None):
+        self.cache_dir = Path(cache_dir) if cache_dir is not None else None
+        self.fallback_zip = fallback_zip
+        self.max_cached = max_cached
+        self._lock = threading.RLock()
+        self._versions: dict[str, dict] = {}
+        self._loaded: OrderedDict[Path, StaticGTFS] = OrderedDict()
+        self._fallback_static: StaticGTFS | None = fallback_zip if isinstance(fallback_zip, StaticGTFS) else None
+        self._date_to_path: dict[date, Path | None] = {}
+        self.warnings: dict[date, str] = {}
+        self._scan()
+
+    def _scan(self) -> None:
+        self._versions = {}
+        if self.cache_dir is None or not self.cache_dir.exists():
+            return
+        idx = load_index(self.cache_dir)
+        known_files: set[str] = set()
+        for name, v in idx.get("versions", {}).items():
+            fname = v.get("file", f"{name}.zip")
+            if (self.cache_dir / fname).exists():
+                self._versions[name] = dict(v, file=fname)
+                known_files.add(fname)
+        # Also discover any zip files placed in cache_dir that are not yet listed in index.json
+        for p in sorted(self.cache_dir.glob("*.zip")):
+            if p.name in known_files:
+                continue
+            try:
+                span = StaticGTFS.calendar_span(p)
+            except Exception as exc:
+                log.warning("skipping unindexed %s: %s", p, exc)
+                continue
+            name = p.stem
+            while name in self._versions:
+                name = f"{name}_file"
+            self._versions[name] = {
+                "file": p.name, "feed_version": name,
+                "start": span[0].isoformat(), "end": span[1].isoformat(),
+                "fetched_at": p.stat().st_mtime, "source": "local",
+            }
+            known_files.add(p.name)
+
+    def _load_path(self, path: Path) -> StaticGTFS:
+        key = path.resolve()
+        hit = self._loaded.get(key)
+        if hit is not None:
+            self._loaded.move_to_end(key)
+            return hit
+        static = StaticGTFS.load(key)
+        self._loaded[key] = static
+        if self.max_cached is not None and len(self._loaded) > self.max_cached:
+            self._loaded.popitem(last=False)
+        return static
+
+    def _select_for_date(self, sd: date) -> tuple[Path | None, str | None]:
+        """Choose the path covering ``sd``, using already-loaded ``StaticGTFS`` objects before touching disk."""
+        if not self._versions or self.cache_dir is None:
+            return None, f"no cached schedule covers {sd}"
+        # Fast path: check candidates in select() order using loaded StaticGTFS when available
+        iso = sd.isoformat()
+        covering = [(n, v) for n, v in self._versions.items()
+                    if v.get("start") and v.get("end") and v["start"] <= iso <= v["end"]]
+        covering.sort(key=lambda nv: (float(nv[1].get("fetched_at") or 0), nv[0]), reverse=True)
+        for name, v in covering:
+            p = (self.cache_dir / v.get("file", f"{name}.zip")).resolve()
+            loaded = self._loaded.get(p)
+            if loaded is not None:
+                if loaded.covers(sd):
+                    return p, None
+                continue
+            try:
+                if StaticGTFS.calendar_covers(p, sd):
+                    return p, None
+            except Exception as exc:
+                log.warning("%s not checked for service on %s: %s", name, sd, exc)
+        # Fall back to select() for the standard fallback choice and warning message
+        name, warning = select(self._versions, sd, cache=self.cache_dir)
+        if name is None:
+            return None, warning
+        return (self.cache_dir / self._versions[name].get("file", f"{name}.zip")).resolve(), warning
+
+    def path_for(self, sd: date) -> Path | None:
+        """Resolved zip path chosen for ``sd`` (or None when falling back to an in-memory ``StaticGTFS``)."""
+        with self._lock:
+            if sd in self._date_to_path:
+                return self._date_to_path[sd]
+            p, warning = self._select_for_date(sd)
+            if warning and self.fallback_zip is not None:
+                if isinstance(self.fallback_zip, StaticGTFS):
+                    if p is None or self.fallback_zip.covers(sd):
+                        self._date_to_path[sd] = None
+                        if not self.fallback_zip.covers(sd):
+                            self.warnings[sd] = warning
+                        return None
+                else:
+                    fb = Path(self.fallback_zip).resolve()
+                    if fb.exists():
+                        fb_loaded = self._loaded.get(fb)
+                        fb_covers = fb_loaded.covers(sd) if fb_loaded is not None else StaticGTFS.calendar_covers(fb, sd)
+                        if p is None or fb_covers:
+                            self._date_to_path[sd] = fb
+                            if not fb_covers:
+                                self.warnings[sd] = warning
+                            return fb
+            if warning:
+                self.warnings[sd] = warning
+            self._date_to_path[sd] = p
+            return p
+
+    def static_for(self, sd: date) -> StaticGTFS:
+        """Return the loaded ``StaticGTFS`` covering ``sd``, loading each underlying zip at most once."""
+        with self._lock:
+            p = self.path_for(sd)
+            if p is not None:
+                return self._load_path(p)
+            if self._fallback_static is not None:
+                return self._fallback_static
+            if self.fallback_zip is not None and not isinstance(self.fallback_zip, StaticGTFS):
+                fb = Path(self.fallback_zip).resolve()
+                if fb.exists():
+                    return self._load_path(fb)
+            raise FileNotFoundError(f"no GTFS schedule available in {self.cache_dir} for {sd}")
+
+    def __call__(self, sd: date) -> StaticGTFS:
+        return self.static_for(sd)
+
+    @property
+    def loaded_count(self) -> int:
+        with self._lock:
+            return len(self._loaded)
 
 
 def main(argv=None) -> int:

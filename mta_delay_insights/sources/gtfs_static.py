@@ -17,6 +17,7 @@ import zipfile
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from typing import Iterable
 from zoneinfo import ZoneInfo
 
 import numpy as np
@@ -40,8 +41,9 @@ def gtfs_time_to_seconds(value: str) -> int:
 
 
 def service_midnight(service_date: date) -> datetime:
-    """Local midnight of a service date (GTFS 'noon minus 12h' is equivalent for NYC)."""
-    return datetime(service_date.year, service_date.month, service_date.day, tzinfo=NY_TZ)
+    """GTFS 'noon minus 12h' of a service date (equals local midnight except on DST transition days)."""
+    noon = datetime(service_date.year, service_date.month, service_date.day, 12, tzinfo=NY_TZ)
+    return datetime.fromtimestamp(noon.timestamp() - 43200.0, NY_TZ)
 
 
 def direction_from_stop_id(stop_id: str) -> str | None:
@@ -138,8 +140,11 @@ class StaticGTFS:
         """The named GTFS tables (as strings) from a directory, a zip path or raw zip bytes; absent ones are left out."""
         tables: dict[str, pd.DataFrame] = {}
         if isinstance(source, (bytes, bytearray)):
-            zf = zipfile.ZipFile(io.BytesIO(source))
-            tables = {n: pd.read_csv(zf.open(n), dtype=str) for n in zf.namelist() if n in names}
+            with zipfile.ZipFile(io.BytesIO(source)) as zf:
+                for n in zf.namelist():
+                    if n in names:
+                        with zf.open(n) as fh:
+                            tables[n] = pd.read_csv(fh, dtype=str)
         else:
             p = Path(source)
             if p.is_dir():
@@ -148,8 +153,11 @@ class StaticGTFS:
                     if f.exists():
                         tables[name] = pd.read_csv(f, dtype=str)
             else:
-                zf = zipfile.ZipFile(p)
-                tables = {n: pd.read_csv(zf.open(n), dtype=str) for n in zf.namelist() if n in names}
+                with zipfile.ZipFile(p) as zf:
+                    for n in zf.namelist():
+                        if n in names:
+                            with zf.open(n) as fh:
+                                tables[n] = pd.read_csv(fh, dtype=str)
         return tables
 
     @classmethod
@@ -244,6 +252,8 @@ class StaticGTFS:
             self._by_stem.setdefault(rt_trip_stem(tid), []).append((tid, sid))
         self._st_by_trip: dict[str, dict[str, int]] | None = None
         self._service_cache: dict[date, set[str]] = {}
+        self._daytype_cache: dict[date, int] = {}
+        self._all_trip_terminals: set[tuple[str, str, str]] | None = None
         self._nearest_cache: dict[tuple, tuple[list[str], np.ndarray]] = {}
         self._seg_cache: dict[tuple, list] = {}
         self._run_cache: dict[tuple, list] = {}
@@ -343,6 +353,58 @@ class StaticGTFS:
     # ------------------------------------------------------------------ #
     def active_services(self, service_date: date) -> set[str]:
         return active_services(self.calendar, self.calendar_dates, service_date)
+
+    def service_daytype(self, service_date: date) -> int:
+        """Schedule day type for ``service_date`` from GTFS calendar/calendar_dates: 0=weekday, 1=saturday, 2=sunday.
+
+        Inspects active service patterns weighted by scheduled trip count so holidays running Saturday (e.g. MLK,
+        Presidents' Day) or Sunday (e.g. Thanksgiving, Christmas) schedules match the actual timetable; falls back
+        to the calendar weekday when ``service_date`` falls outside this feed's span.
+        """
+        cache = self.__dict__.setdefault("_daytype_cache", {})
+        if service_date in cache:
+            return cache[service_date]
+        fallback = 2 if service_date.weekday() == 6 else (1 if service_date.weekday() == 5 else 0)
+        active = self.active_services(service_date)
+        if not active:
+            cache[service_date] = fallback
+            return fallback
+        # Map each service_id to its canonical daytype from calendar.txt weekday flags (or name if calendar_dates-only)
+        sid_dt = self.__dict__.get("_service_daytype_map")
+        if sid_dt is None:
+            sid_dt = {}
+            if self.calendar is not None and len(self.calendar):
+                wk_cols = [c for c in ("monday", "tuesday", "wednesday", "thursday", "friday") if c in self.calendar.columns]
+                for row in self.calendar.itertuples(index=False):
+                    sid = str(getattr(row, "service_id", ""))
+                    if any(str(getattr(row, c, "0")) == "1" for c in wk_cols):
+                        sid_dt[sid] = 0
+                    elif str(getattr(row, "saturday", "0")) == "1":
+                        sid_dt[sid] = 1
+                    elif str(getattr(row, "sunday", "0")) == "1":
+                        sid_dt[sid] = 2
+            self._service_daytype_map = sid_dt
+        trip_counts = self.__dict__.get("_service_trip_counts")
+        if trip_counts is None:
+            trip_counts = self.trips["service_id"].astype(str).value_counts().to_dict() if len(self.trips) else {}
+            self._service_trip_counts = trip_counts
+        weights = {0: 0, 1: 0, 2: 0}
+        for sid in active:
+            dt = sid_dt.get(str(sid))
+            if dt is None:
+                low = str(sid).lower()
+                if "sun" in low:
+                    dt = 2
+                elif "sat" in low:
+                    dt = 1
+                elif "week" in low or "wkd" in low:
+                    dt = 0
+            if dt is not None:
+                weights[dt] += max(1, int(trip_counts.get(str(sid), 0)))
+        best = max(weights, key=lambda k: weights[k])
+        res = best if weights[best] > 0 else fallback
+        cache[service_date] = res
+        return res
 
     @classmethod
     def calendar_covers(cls, source: str | Path | bytes, service_date: date) -> bool:
@@ -618,6 +680,41 @@ class StaticGTFS:
     def terminal_stop(self, route_id: str, direction: str) -> str | None:
         seq = self.canonical_stop_sequence(route_id, direction)
         return seq[0] if seq else None
+
+    def all_trip_terminals(self) -> set[tuple[str, str, str]]:
+        """``(route_id, direction, stop_id)`` for the first and last stop of every trip in ``stop_times``.
+
+        Covers multi-branch, short-turn, and shuttle terminals that do not appear at the ends of the single
+        canonical sequence (e.g. A Lefferts, H Rockaway, 6 Parkchester, R Queens Plaza, M Myrtle Av, FS shuttles).
+        """
+        cached = self.__dict__.get("_all_trip_terminals")
+        if cached is not None:
+            return cached
+        if self.stop_times.empty or self.trips.empty:
+            self._all_trip_terminals = set()
+            return self._all_trip_terminals
+        st = self.stop_times.sort_values(["trip_id", "stop_sequence"])
+        grp = st.groupby("trip_id", sort=False)["stop_id"]
+        ends = pd.concat([grp.first().rename("stop_id"), grp.last().rename("stop_id")]).reset_index()
+        route_by_trip = self.trips.drop_duplicates("trip_id").set_index("trip_id")["route_id"]
+        ends["route_id"] = ends["trip_id"].map(route_by_trip)
+        ends = ends.dropna(subset=["route_id", "stop_id"])
+        ends["dir"] = ends["stop_id"].map(direction_from_stop_id)
+        miss = ends["dir"].isna()
+        if miss.any():
+            ends.loc[miss, "dir"] = ends.loc[miss, "trip_id"].map(direction_from_trip_id)
+        ends["dir"] = ends["dir"].fillna("")
+        out = set(zip(ends["route_id"].astype(str), ends["dir"].astype(str), ends["stop_id"].astype(str)))
+        self._all_trip_terminals = out
+        return out
+
+    def all_terminal_stops(self, routes: Iterable[str] | None = None) -> set[str]:
+        """All first/last ``stop_id``s of every trip (optionally restricted to ``routes``)."""
+        terms = self.all_trip_terminals()
+        if routes is None:
+            return {sid for _r, _d, sid in terms}
+        want = {str(r) for r in routes}
+        return {sid for r, _d, sid in terms if r in want}
 
     def summary(self) -> dict:
         info = {}

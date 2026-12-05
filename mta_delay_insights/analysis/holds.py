@@ -50,7 +50,7 @@ def match_holds_to_alerts(holds: pd.DataFrame, alerts: pd.DataFrame | None) -> p
         return out
     for i, r in out.iterrows():
         cand = ua[ua["routes"].map(lambda rs: str(r["route_id"]) in rs or len(rs) == 0)]
-        cand = cand[(cand["active_start"] <= r["stopped_from_ts"] + ALERT_AFTER_SEC) & (cand["end_ts"] >= r["stopped_from_ts"] - ALERT_BEFORE_SEC)]
+        cand = cand[(cand["active_start"] <= r["stopped_from_ts"] + ALERT_AFTER_SEC) & (cand["end_ts"] >= r["stopped_from_ts"])]
         if cand.empty:
             continue
         # the alert whose start is closest to the hold's start
@@ -60,12 +60,15 @@ def match_holds_to_alerts(holds: pd.DataFrame, alerts: pd.DataFrame | None) -> p
     return out
 
 
-def terminals(static: StaticGTFS | None, routes) -> set[str]:
-    """Both ends of each route/direction's canonical sequence: trains wait to depart or relay there by design."""
-    out: set[str] = set()
+def terminals(static: StaticGTFS | None, routes=None) -> set[str]:
+    """First and last stops of every trip for the given routes (all routes when None): trains wait to depart or relay there by design."""
     if static is None:
-        return out
-    for r in routes:
+        return set()
+    if hasattr(static, "all_trip_terminals"):
+        want = {str(r) for r in routes} if routes is not None else None
+        return {sid for r, _d, sid in static.all_trip_terminals() if want is None or r in want}
+    out: set[str] = set()
+    for r in (routes or ()):
         for d in ("N", "S"):
             try:
                 seq = static.canonical_stop_sequence(str(r), d)
@@ -87,9 +90,20 @@ def hold_summary(holds: pd.DataFrame | None, alerts: pd.DataFrame | None, static
     if holds is None or holds.empty:
         return empty
     h = holds[holds["dwell_sec"] >= hold_sec].copy()
-    origins = terminals(static, h["route_id"].dropna().unique())
-    n_terminal = int(h["stop_id"].isin(origins).sum())
-    h = h[~h["stop_id"].isin(origins)]
+    if static is not None and hasattr(static, "all_trip_terminals"):
+        trip_terms = static.all_trip_terminals()
+        route_stop_terms = {(r, sid) for r, _d, sid in trip_terms}
+        all_stop_terms = {sid for _r, _d, sid in trip_terms}
+        is_term = pd.Series(
+            [((str(r), str(sid)) in route_stop_terms) if pd.notna(r) else (str(sid) in all_stop_terms)
+             for r, sid in zip(h["route_id"], h["stop_id"])],
+            index=h.index, dtype=bool,
+        )
+    else:
+        origins = terminals(static, h["route_id"].dropna().unique())
+        is_term = h["stop_id"].isin(origins)
+    n_terminal = int(is_term.sum())
+    h = h[~is_term]
     if h.empty:
         return {**empty, "n_terminal": n_terminal}
     name = static.stop_name if static is not None else (lambda s: s)

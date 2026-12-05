@@ -55,3 +55,36 @@ def test_segment_lengths_and_profile(static, tmp_path):
     assert sg["by_hour_run_sec"][8] is not None and sum(1 for v in sg["by_hour_run_sec"] if v is not None) >= 1
     assert segment_profile(None, static)["n"] == 0
     assert lib.save_segment_runs(tmp_path, df) and len(lib.load_segment_runs(tmp_path)) == len(df)
+
+
+def test_segment_tracker_preserves_depart_across_incoming_and_bounds():
+    st = SegmentTracker()
+    # STOPPED_AT A -> IN_TRANSIT_TO B (T0+40) -> INCOMING_AT B (T0+110) -> STOPPED_AT B (T0+133)
+    assert st.update(_veh("STOPPED_AT", "633N", T0), T0 + 5).empty
+    assert st.update(_veh("IN_TRANSIT_TO", "632N", T0 + 40), T0 + 45).empty
+    assert st.update(_veh("INCOMING_AT", "632N", T0 + 110), T0 + 115).empty
+    out = st.update(_veh("STOPPED_AT", "632N", T0 + 133), T0 + 140)
+    assert len(out) == 1
+    r = out.iloc[0]
+    assert r["from_stop"] == "633N" and r["to_stop"] == "632N"
+    assert r["depart_ts"] == T0 + 40 and r["arrive_ts"] == T0 + 133 and r["run_sec"] == 93
+
+    # Missed IN_TRANSIT_TO (only INCOMING_AT -> STOPPED_AT) must NOT emit a bogus 23s approach time
+    assert st.update(_veh("INCOMING_AT", "631N", T0 + 210), T0 + 215).empty
+    assert st.update(_veh("STOPPED_AT", "631N", T0 + 233), T0 + 240).empty
+
+    # Reject run_sec < 10 and > 3600
+    assert st.update(_veh("IN_TRANSIT_TO", "630N", T0 + 260), T0 + 265).empty
+    assert st.update(_veh("STOPPED_AT", "630N", T0 + 265), T0 + 270).empty, "run_sec=5 < 10 must be rejected"
+    st_long = SegmentTracker()
+    st_long.update(_veh("STOPPED_AT", "633N", T0), T0)
+    st_long.update(_veh("IN_TRANSIT_TO", "632N", T0 + 30), T0 + 30)
+    assert st_long.update(_veh("STOPPED_AT", "632N", T0 + 3700), T0 + 3700).empty, "run_sec=3670 > 3600 must be rejected"
+
+    # Reject ancient vehicle_ts (1970) and prune stale entries older than 3600s
+    st_stale = SegmentTracker()
+    assert st_stale.update(_veh("STOPPED_AT", "633N", 8_519_706), T0).empty and len(st_stale.state) == 0
+    st_stale.update(_veh("STOPPED_AT", "633N", T0), T0)
+    assert len(st_stale.state) == 1
+    st_stale.update(pd.DataFrame(columns=_veh("STOPPED_AT", "633N", T0).columns), T0 + 3601)
+    assert len(st_stale.state) == 0

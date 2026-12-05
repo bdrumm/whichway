@@ -51,7 +51,14 @@ DEFAULT_NEWS_FEEDS = [
     "https://ny1.com/nyc/all-boroughs/rss.xml",
 ]
 
-ROUTE_PATTERN = re.compile(r"\b([1-7]|[ACEBDFMGJZLNQRW])\s*(?:train|line)s?\b", re.IGNORECASE)
+ROUTE_PATTERN = re.compile(r"\b([1-7]|[ACEBDFMGJZLNQRW])\s*(?i:train|line)s?\b")
+NYC_EVENTS_PAGE_SIZE = 5000
+NYC_EVENTS_MAX_ROWS = 25000
+LOW_IMPACT_EVENT_RE = re.compile(
+    r"sport_-_youth|sport_-_adult|youth_sport|adult_sport|little_league|"
+    r"shooting_permit|rigging_permit|clean[-_]up|sidewalk_sale|theater_load_in",
+    re.IGNORECASE,
+)
 
 
 def _f(v):
@@ -72,20 +79,33 @@ def _ts(s) -> float | None:
 
 
 # --------------------------------------------------------------------------- #
-def fetch_nyc_permitted_events(days_ahead: int = 14, days_back: int = 30, timeout: int | None = None) -> pd.DataFrame:
-    """Upcoming and recent permitted events (street activity, parades, races, festivals)."""
+def fetch_nyc_permitted_events(days_ahead: int = 14, days_back: int = 30, timeout: int | None = None,
+                               max_rows: int = NYC_EVENTS_MAX_ROWS, page_size: int = NYC_EVENTS_PAGE_SIZE,
+                               filter_low_impact: bool = True) -> pd.DataFrame:
+    """Upcoming and recent permitted events (street activity, parades, races, festivals), paged past Socrata's 5,000 cap."""
     start = (date.today() - timedelta(days=days_back)).isoformat()
     end = (date.today() + timedelta(days=days_ahead)).isoformat()
-    params = {"$limit": 5000, "$where": f"start_date_time >= '{start}T00:00:00' AND start_date_time <= '{end}T23:59:59'",
-              "$order": "start_date_time"}
+    where = f"start_date_time >= '{start}T00:00:00' AND start_date_time <= '{end}T23:59:59'"
     headers = {"X-App-Token": config.socrata_app_token()} if config.socrata_app_token() else {}
-    resp = requests.get(f"https://{NYC_EVENTS_DOMAIN}/resource/{NYC_EVENTS_DATASET}.json", params=params, headers=headers,
-                        timeout=timeout or config.DEFAULTS.request_timeout_sec)
-    resp.raise_for_status()
-    return normalize_nyc_events(pd.DataFrame(resp.json()))
+    url = f"https://{NYC_EVENTS_DOMAIN}/resource/{NYC_EVENTS_DATASET}.json"
+    rows: list[dict] = []
+    offset = 0
+    while offset < max_rows:
+        limit = min(int(page_size), int(max_rows) - offset)
+        params = {"$limit": limit, "$offset": offset, "$where": where, "$order": "start_date_time,:id"}
+        resp = requests.get(url, params=params, headers=headers, timeout=timeout or config.DEFAULTS.request_timeout_sec)
+        resp.raise_for_status()
+        page = resp.json()
+        if not page:
+            break
+        rows.extend(page)
+        if len(page) < limit:
+            break
+        offset += len(page)
+    return normalize_nyc_events(pd.DataFrame(rows), filter_low_impact=filter_low_impact)
 
 
-def normalize_nyc_events(df: pd.DataFrame) -> pd.DataFrame:
+def normalize_nyc_events(df: pd.DataFrame, filter_low_impact: bool = True) -> pd.DataFrame:
     if df.empty:
         return pd.DataFrame(columns=EVENT_COLUMNS)
     d = df.copy()
@@ -103,6 +123,10 @@ def normalize_nyc_events(df: pd.DataFrame) -> pd.DataFrame:
     out["weight"] = 0.3
     out.loc[kind.str.contains("parade|marathon|race|street_festival|fair|block_party|festival", regex=True), "weight"] = 0.8
     out.loc[kind.str.contains("closure|construction", regex=True), "weight"] = 0.2
+    low_impact = kind.str.contains(LOW_IMPACT_EVENT_RE) & (out["routes"].map(len) == 0)
+    out.loc[low_impact, "weight"] = 0.0
+    if filter_low_impact:
+        out = out[~low_impact]
     return out.dropna(subset=["ts_start"])[EVENT_COLUMNS].reset_index(drop=True)
 
 

@@ -37,7 +37,7 @@ test("confidence: a single prediction and a far-off one cost 0.2 and 0.3; never 
   assert.equal(out[0].confidence, 0.5);
   const v = new ArrivalTracker({ pollIntervalSec: 30 });
   v.update(frame(1000, [["633N", 1300]]), 1000);
-  const gone = v.update([], 1400);       // vanished: 0.6 − 0.2 stale − 0.2 single − 0.3 far = −0.1 → 0
+  const gone = v.update([], 1180);       // vanished within poll-gap limit: 0.6 − 0.2 stale − 0.2 single − 0.3 far = −0.1 → 0
   assert.equal(gone.length, 1); assert.equal(gone[0].confidence, 0);
 });
 
@@ -57,7 +57,8 @@ test("the remaining order includes timeless stops; only timed stops are tracked;
   assert.equal(out[0].stop_id, "633N");
   const samples = t.takeSamples();
   // stops 1,2,3,5,8 ahead of 633N: 632N (untracked by the keep set), 631N (timeless → not tracked → no sample), 630N (3 ahead), 628N(5: not kept)…
-  assert.deepEqual(samples.map(s => [s.stop_id, s.stops_ahead, s.eta_ts, s.at_ts]), [["630N", 3, 1350, 1050]]);
+  // at_ts is clamped to <= snapshotTs (1030, not future 1050)
+  assert.deepEqual(samples.map(s => [s.stop_id, s.stops_ahead, s.eta_ts, s.at_ts]), [["630N", 3, 1350, 1030]]);
   assert.equal(samples[0].at_stop, "633N"); assert.equal(samples[0].route_id, "6");
   assert.deepEqual(t.takeSamples(), []);
 });
@@ -116,19 +117,57 @@ test("dwells: STOPPED_AT polls at one stop make one dwell; a hold is any dwell o
   assert.deepEqual(out, [], "633N is not a stop of interest and 35 s is no hold");
   d.update([veh(1090, "t1", "631N", "STOPPED_AT", 1085)], 1090);
   for (let ts = 1120; ts <= 1300; ts += 30) d.update([veh(ts, "t1", "631N", "STOPPED_AT", 1085)], ts);
-  const held = d.update([], 1330);
+  // 2-poll missed-VP grace: 1st and 2nd missing polls stay open; 3rd closes at last seen ts (1300)
+  assert.deepEqual(d.update([], 1330), []);
+  assert.deepEqual(d.update([], 1360), []);
+  const held = d.update([], 1390);
   assert.equal(held.length, 1);
   assert.deepEqual([held[0].stop_id, held[0].stopped_from_ts, held[0].stopped_to_ts, held[0].dwell_sec, held[0].polls], ["631N", 1085, 1300, 215, 8]);
   // a 160 s stop anywhere is a hold even off the stops of interest
   const h = new DwellTracker({ stopsOfInterest: new Set(["631N"]) });
   h.update([veh(2000, "t2", "640N", "STOPPED_AT", 2000)], 2000);
   h.update([veh(2170, "t2", "640N", "STOPPED_AT", 2000)], 2170);
-  const hold = h.update([], 2200);
+  const hold = h.update([veh(2200, "t2", "639N", "IN_TRANSIT_TO", 2180)], 2200);
   assert.equal(hold.length, 1); assert.equal(hold[0].dwell_sec, 170);
-  // a vehicle timestamp from the future is clamped to the snapshot
+  // a vehicle timestamp from the future or 1970 is rejected and falls back to snapshotTs
   const c = new DwellTracker();
   c.update([veh(3000, "t3", "631N", "STOPPED_AT", 3100)], 3000);
-  assert.equal(c.update([], 3030)[0].stopped_from_ts, 3000);
+  assert.equal(c.flush()[0].stopped_from_ts, 3000);
+  c.update([veh(4000, "t4", "631N", "STOPPED_AT", 8519706)], 4000);
+  const bad = c.flush();
+  assert.equal(bad[0].stopped_from_ts, 4000); assert.equal(bad[0].dwell_sec, 0);
+  // poll gap > 180 s splits/closes holds at pre-sleep last_ts
+  const g = new DwellTracker();
+  g.update([veh(5000, "t5", "631N", "STOPPED_AT", 5000)], 5000);
+  g.update([veh(5060, "t5", "631N", "STOPPED_AT", 5000)], 5060);
+  const split = g.update([veh(7000, "t5", "631N", "STOPPED_AT", 7000)], 7000);
+  assert.equal(split.length, 1); assert.equal(split[0].stopped_to_ts, 5060); assert.equal(split[0].dwell_sec, 60);
+});
+
+test("skipped middle stops do not emit rt_dropoff and poll gaps > 180 s reset stale trips", () => {
+  const t = new ArrivalTracker({ pollIntervalSec: 30 });
+  t.update(frame(1000, [["633N", 1060], ["632N", 1160], ["631N", 1260], ["630N", 1360]]), 1000);
+  const mid = t.update(frame(1030, [["633N", 1065], ["630N", 1300]]), 1030);
+  assert.deepEqual(mid, []);
+  assert.deepEqual([...t.state.get("20260909|t1").keys()].sort(), ["630N", "633N"]);
+  const burst = t.update(frame(1500, [["629N", 1600]], "t2"), 1500);
+  assert.deepEqual(burst, []);
+  assert.equal(t.state.has("20260909|t1"), false);
+});
+
+test("segment runs preserve IN_TRANSIT_TO depart_ts across INCOMING_AT and reject out-of-range runs", () => {
+  const s = new SegmentTracker();
+  assert.deepEqual(s.update([veh(1000, "t1", "633N", "STOPPED_AT", 990)], 1000), []);
+  assert.deepEqual(s.update([veh(1030, "t1", "632N", "IN_TRANSIT_TO", 1020)], 1030), []);
+  assert.deepEqual(s.update([veh(1070, "t1", "632N", "INCOMING_AT", 1075)], 1070), []);
+  const out = s.update([veh(1100, "t1", "632N", "STOPPED_AT", 1095)], 1100);
+  assert.deepEqual(out, [{ trip_key: "20260909|t1", route_id: "6", direction: "N", from_stop: "633N", to_stop: "632N", depart_ts: 1020, arrive_ts: 1095, run_sec: 75 }]);
+  // INCOMING_AT without prior IN_TRANSIT_TO emits nothing
+  assert.deepEqual(s.update([veh(1150, "t1", "631N", "INCOMING_AT", 1145)], 1150), []);
+  assert.deepEqual(s.update([veh(1170, "t1", "631N", "STOPPED_AT", 1168)], 1170), []);
+  // run_sec < 10 rejected
+  s.update([veh(1200, "t1", "630N", "IN_TRANSIT_TO", 1195)], 1200);
+  assert.deepEqual(s.update([veh(1205, "t1", "630N", "STOPPED_AT", 1202)], 1205), []);
 });
 
 test("segment runs come from IN_TRANSIT_TO X then STOPPED_AT X with a known previous stop", () => {
