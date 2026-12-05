@@ -1,7 +1,7 @@
 // Whichway Atlas: every train in the network live on a map, with line insights (left), the insights feed,
 // a trip planner, station boards and the system research (right), and a timeline to replay the day.
 import { fmt, stringline, heatmap, lineChart, barChart } from "../charts.js";
-import { enumeratePaths, pathTrips } from "../rt-client.js";
+import { enumeratePaths, pathTrips, predictBoard } from "../rt-client.js";
 import { resolveDataBase, makeLoader, createEngine, routeHealth, baseRoute, routeColor, routeSort, DARK_TEXT, schedGapAt, isGap } from "./engine.js";
 import { bboxOf } from "./geo.js";
 
@@ -408,12 +408,31 @@ function trainCard(box) {
   fb.addEventListener("click", () => { S.follow = !S.follow; if (S.follow) followTrain(); renderInspector(); });
   const lb = h("button", "btn", `${LABEL[t.route] || t.route} line insights`, btns); lb.type = "button"; lb.addEventListener("click", () => { S.dir = t.dir; selectLine(baseRoute(t.route), { fit: false }); });
 }
+/** Apply client_model predictions (calibration, carry, hold survival, headway cascade) to a live line board. */
+function predictedBoard(L, now) {
+  if (!L || !L.board) return null;
+  if (!E || !E.model || L.mode === "scheduled") return L.board;
+  if (L._predBoard && L._predNow === E.boardNow && L._predModel === E.model) return L._predBoard;
+  const pb = predictBoard(L.board, L.line, E.model, now);
+  const byTrip = new Map((pb.baseline ? pb.baseline.trains : []).map(p => [p.trip_id, p]));
+  const trains = L.board.trains.map(t => {
+    const pr = byTrip.get(t.trip_id);
+    if (!pr || !pr.points.length) return t;
+    const points = pr.points.map(pt => [pt.idx, pt.eta_ts]);
+    const predByIdx = new Map(pr.points.map(pt => [pt.idx, pt]));
+    return { ...t, feed_points: t.points, points, eta_ts: points[0][1], pred: pr, predByIdx };
+  });
+  L._predBoard = { ...L.board, trains, predictions: pb };
+  L._predNow = E.boardNow;
+  L._predModel = E.model;
+  return L._predBoard;
+}
 function stationBoard(st, now, maxN = 12) {
   const out = [];
   for (const m of st.members) {
-    const L = E.lines[m.key]; if (!L || !L.board) continue;
-    for (const t of L.board.trains) { const pt = (t.points || []).find(p => p[0] === m.idx); if (!pt || pt[1] < now - 30 || pt[1] > now + 3600) continue;
-      out.push({ t, L, m, ts: pt[1], key: m.key, id: `${m.key}|${t.trip_id}` }); }
+    const L = E.lines[m.key]; const board = predictedBoard(L, now); if (!board) continue;
+    for (const t of board.trains) { const pt = (t.points || []).find(p => p[0] === m.idx); if (!pt || pt[1] < now - 30 || pt[1] > now + 3600) continue;
+      out.push({ t, L, m, ts: pt[1], pred: t.predByIdx ? t.predByIdx.get(m.idx) : null, key: m.key, id: `${m.key}|${t.trip_id}` }); }
   }
   out.sort((a, b) => a.ts - b.ts);
   // a gap: the wait for this train since the previous one of the same line and direction, against the timetable at this stop and time
@@ -501,7 +520,7 @@ function lineDetail(body) {
   const sc = ((D.scorecard && D.scorecard.rows) || []).find(row => row.route === r && row.direction === S.dir);
   if (sc) {
     h("div", "big-stat", pct(sc.share_late_5min), body);
-    h("p", "lede", `of stop arrivals were 5 or more minutes late over the last ${Math.round((D.scorecard.days || 28))} days. Riders lose ${(sc.loss_per_trip_sec / 60).toFixed(1)} min per trip; worst at ${sc.worst_segment_stop}.`, body);
+    h("p", "lede", `of stop arrivals were 5 or more minutes late over the last ${Math.round((D.scorecard.days || 28))} days. Riders lose ${sc.loss_per_trip_sec != null ? (sc.loss_per_trip_sec / 60).toFixed(1) : "–"} min per trip; worst at ${sc.worst_segment_stop || "–"}.`, body);
   }
 
   // live now
@@ -517,10 +536,11 @@ function lineDetail(body) {
   for (const a of x.alerts || []) { const n = h("div", "note", null, sec); richText(a.header, n); }
   for (const ev of E.events.filter(ev => ev.open && ev.lineKey === key)) { const n = h("div", "note", null, sec); h("b", null, ev.title, n); n.appendChild(document.createTextNode(` · ${ev.text}`)); }
 
-  // stringline
+  // stringline (uses client_model predictions when available)
   const sl = h("div", "section", null, body); h("span", "kicker", "Every train on the line, next 60 minutes", sl);
   const stops = L.line.names.map(name => ({ name }));
-  const legTrains = L.board ? L.board.trains.map(t => ({ trip_id: `${key}|${t.trip_id}`, route_id: t.route, points: t.points, lateness_sec: t.late ?? t.lateness_sec, kind: L.mode === "scheduled" ? "sched" : "feed" })) : [];
+  const pBoard = predictedBoard(L, now);
+  const legTrains = pBoard ? pBoard.trains.map(t => ({ trip_id: `${key}|${t.trip_id}`, route_id: t.route, points: t.points, lateness_sec: t.late ?? t.lateness_sec, kind: L.mode === "scheduled" ? "sched" : "feed" })) : [];
   const actual = settled(lineFile(key), key);
   if (actual && actual.snapshot && actual.snapshot.actual && now - actual.snapshot.now < 5400)
     for (const a of actual.snapshot.actual) legTrains.push({ trip_id: a.trip_id, route_id: r, points: a.points, lateness_sec: a.last_lateness, kind: "actual" });
@@ -548,9 +568,9 @@ function lineDetail(body) {
   if (sc) {
     const s = h("div", "section", null, body); h("span", "kicker", "Reliability, this direction", s);
     const kv = (k, v) => { const d = h("div", "kv", null, s); h("span", null, k, d); h("span", "mono", v, d); };
-    kv("Mean lateness", `${(sc.mean_lateness_sec / 60).toFixed(1)} min`); kv("90th percentile", `${(sc.p90_lateness_sec / 60).toFixed(1)} min`);
+    kv("Mean lateness", sc.mean_lateness_sec != null ? `${(sc.mean_lateness_sec / 60).toFixed(1)} min` : "–"); kv("90th percentile", sc.p90_lateness_sec != null ? `${(sc.p90_lateness_sec / 60).toFixed(1)} min` : "–");
     kv("Trips that lost 3+ min", pct(sc.share_trips_grew_3min)); kv("Early arrivals", pct(sc.share_early));
-    kv("Headway variation, peak / off-peak", `${sc.headway_cv_peak.toFixed(2)} / ${sc.headway_cv_offpeak.toFixed(2)}`); kv("Busiest stop", sc.busiest_stop); kv("Trips per day", fmt.num(sc.trips_per_day));
+    kv("Headway variation, peak / off-peak", `${sc.headway_cv_peak != null ? sc.headway_cv_peak.toFixed(2) : "–"} / ${sc.headway_cv_offpeak != null ? sc.headway_cv_offpeak.toFixed(2) : "–"}`); kv("Busiest stop", sc.busiest_stop || "–"); kv("Trips per day", fmt.num(sc.trips_per_day));
   }
   // holds and dwell
   const hr = ((D.holds && D.holds.by_route) || []).find(x2 => x2.route === r);
@@ -671,7 +691,7 @@ function renderRoute(body) {
   const now = E.now();
   const opts = enumeratePaths(E.schedule, E.stations, S.from, S.to, 6);
   if (!opts.length) { h("div", "empty-s", "No route with at most one change between these stations.", res); drawPath([]); return; }
-  const boards = Object.fromEntries(Object.values(E.lines).map(L => [L.key, L.board]));
+  const boards = Object.fromEntries(Object.values(E.lines).map(L => [L.key, predictedBoard(L, now)]));
   const ranked = opts.map(o => ({ o, its: pathTrips(boards, E.schedule, o, now, 3) })).sort((a, b) => ((a.its[0] || {}).arrive_ts ?? now + a.o.sched_sec + 1e6) - ((b.its[0] || {}).arrive_ts ?? now + b.o.sched_sec + 1e6));
   if (S.opt >= ranked.length) S.opt = 0;
   ranked.forEach(({ o, its }, i) => {
@@ -781,10 +801,17 @@ function renderSystem(body) {
   cell("Days of history", String(stt.days_with_data || "–"));
   cell("Holds a day", D.holds ? fmt.num(D.holds.per_day) : "–");
   cell("Disruptions a week", D.climatology ? fmt.num(D.climatology.n_events / D.climatology.weeks) : "–");
-  if (lm.status === "ok") {
+  if (lm.status === "ok" && lm.mae_model != null) {
     const s = h("div", "section", null, body); h("span", "kicker", "Arrival model", s);
-    h("p", "lede", `Mean error ${Math.round(lm.mae_model)} s, against ${Math.round(lm.mae_schedule)} s for the timetable and ${Math.round(lm.mae_feed)} s for the MTA countdown. Trained on ${fmt.compact(lm.n_train)} arrivals.`, s);
-    barChart(s, { title: "Mean error in seconds (lower is better)", categories: ["Timetable", "MTA clock", "Whichway"], series: [{ name: "error", values: [lm.mae_schedule, lm.mae_feed, lm.mae_model] }], height: 170, format: v => `${Math.round(v)} s` });
+    const parts = [`Mean error ${Math.round(lm.mae_model)} s`];
+    if (lm.mae_schedule != null) parts.push(`against ${Math.round(lm.mae_schedule)} s for the timetable`);
+    if (lm.mae_feed != null) parts.push(`${lm.mae_schedule != null ? "and " : "against "}${Math.round(lm.mae_feed)} s for the MTA countdown`);
+    h("p", "lede", `${parts.join(", ")}. Trained on ${fmt.compact(lm.n_train)} arrivals.`, s);
+    const cats = [], vals = [];
+    if (lm.mae_schedule != null) { cats.push("Timetable"); vals.push(lm.mae_schedule); }
+    if (lm.mae_feed != null) { cats.push("MTA clock"); vals.push(lm.mae_feed); }
+    cats.push("Whichway"); vals.push(lm.mae_model);
+    barChart(s, { title: "Mean error in seconds (lower is better)", categories: cats, series: [{ name: "error", values: vals }], height: 170, format: v => `${Math.round(v)} s` });
   }
   const cl = D.climatology;
   if (cl) {

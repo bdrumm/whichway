@@ -9,6 +9,7 @@ held or overdue. Without it the score rests on the curves alone.
 """
 from __future__ import annotations
 
+from datetime import datetime
 import time
 
 import numpy as np
@@ -17,6 +18,7 @@ import pandas as pd
 from ..analysis import phases as ph
 from ..analysis.delay_lifecycle import extract_direction, extract_station
 from ..sources.alerts import alert_kind, classify_cause
+from ..sources.gtfs_static import NY_TZ
 
 NORMAL_LATENESS_SEC = 120.0      # a line whose trains run within two minutes of the timetable reads as normal
 MIN_GROUP_N = 8
@@ -163,7 +165,7 @@ def assess_alert(a: dict, model: dict, now: float, feed: dict | None = None, his
         curve, start, basis = _pick(model, routes, cause, relative=False)
         probs, expected = clear_probabilities(curve, start, step, age)
 
-    # the feed now, on the alert's lines
+    # the feed now, on the alert's lines: worst/max route severity so one delayed route is not diluted by normal siblings
     late = held = n = 0.0
     seen = False
     if feed:
@@ -172,7 +174,8 @@ def assess_alert(a: dict, model: dict, now: float, feed: dict | None = None, his
             seen = True
             n = sum(float(v.get("n_trains", 0)) for v in vals)
             held = sum(float(v.get("n_held", 0)) for v in vals)
-            late = float(np.median([float(v.get("lateness_sec", 0)) for v in vals]))
+            active_vals = [v for v in vals if float(v.get("n_trains", 0)) > 0] or vals
+            late = float(max(float(v.get("lateness_sec", 0)) for v in active_vals))
     feed_normal = seen and n >= 2 and late < NORMAL_LATENESS_SEC and held == 0
     feed_active = seen and (late >= NORMAL_LATENESS_SEC or held > 0)
 
@@ -197,7 +200,7 @@ def assess_alert(a: dict, model: dict, now: float, feed: dict | None = None, his
         status = "aging"
 
     station = extract_station(header)
-    direction = extract_direction(header)
+    direction = extract_direction(header, routes)
     where = (station + " · " if station else "") + "/".join(routes) + {"N": " uptown", "S": " downtown", "both": " both ways", "unknown": ""}[direction]
 
     # the phase: from the alert's trajectory in the store (the server), else from the feed's reading now alone
@@ -232,11 +235,11 @@ def assess_alert(a: dict, model: dict, now: float, feed: dict | None = None, his
     near = (f"near {station}" if station and local else "on the " + "/".join(routes))
     interpretation = interpret(phase, age, excess_now, peak, recovered_min, h_seen, p_gone_30, never_min, near,
                                expected if phase == "in effect" else None)
-    posted = time.strftime("%-H:%M", time.localtime(created))
+    posted = datetime.fromtimestamp(created, NY_TZ).strftime("%-H:%M")
     bits = [f"{CAUSE_WORDS.get(cause, cause)} on the {'/'.join(routes)}" + (f" at {station}" if station else ""),
             f"posted {posted} ({age:.0f} min ago)"]
     if stated_end is not None:
-        bits.append(f"MTA's end {time.strftime('%-H:%M', time.localtime(stated_end))}" + (" passed" if now > stated_end else ""))
+        bits.append(f"MTA's end {datetime.fromtimestamp(stated_end, NY_TZ).strftime('%-H:%M')}" + (" passed" if now > stated_end else ""))
     bits.append(f"{probs[30]:.0%} gone within 30 min")
     if seen:
         bits.append("trains at normal spacing now" if late < NORMAL_LATENESS_SEC else f"gaps {late / 60:.0f} min over the timetable's" + (f", {int(held)} held" if held else ""))
@@ -291,8 +294,8 @@ def alert_histories(store, static, lines: dict, alerts_now: list[dict], model: d
             if arr is None or arr.empty:
                 continue
             m = match_arrivals(arr, static)
-            bins = ph.signal_bins(m, str((model.get("phases") or {}).get("signal") or "lateness"), ph.BIN_MIN)
-            stops = ph.station_stops(extract_station(header), routes, extract_direction(header), lines or {}, reach)
+            bins = ph.signal_bins(m, str((model.get("phases") or {}).get("signal") or "lateness"), ph.BIN_MIN, static=static)
+            stops = ph.station_stops(extract_station(header), routes, extract_direction(header, routes), lines or {}, reach)
             t = ph.trajectory(bins, created, now, routes, stops or None)
             if t.empty:
                 continue
@@ -335,7 +338,7 @@ def prewarnings(matched_recent: pd.DataFrame, alerts_now: pd.DataFrame | list[di
         where = f"{name(e.from_stop)} → {name(e.to_stop)}"
         way = {"N": "uptown", "S": "downtown"}.get(e.direction, "")
         text = (f"{route} {way}: {e.peak_n_slow} of {e.peak_n} trains lost {e.peak_loss_sec / 60:.1f} min between {where} over the last 20 min, "
-                f"since {time.strftime('%-H:%M', time.localtime(e.onset_ts))}")
+                f"since {datetime.fromtimestamp(float(e.onset_ts), NY_TZ).strftime('%-H:%M')}")
         if covered:
             text += " · a delay alert is already posted"
         else:

@@ -40,7 +40,18 @@ HORIZON_BUCKETS = [(0, 300), (300, 600), (600, 1200), (1200, 2400), (2400, 3600)
 PRIOR_N = 20.0
 
 
+def _daytype(d) -> str:
+    wd = d.weekday()
+    if wd == 5:
+        return "sat"
+    if wd == 6:
+        return "sun"
+    return "wkd"
+
+
 def horizon_bucket(h: float) -> str:
+    if h < HORIZON_BUCKETS[0][0]:
+        return "<0"
     for lo, hi in HORIZON_BUCKETS:
         if lo <= h < hi:
             return f"{lo}-{hi}"
@@ -75,8 +86,12 @@ class PropagationModel:
 
     # ---- lookups with priors -------------------------------------------- #
     def eta_adjustment(self, route: str, horizon_sec: float) -> tuple[float, float, float, int]:
-        b = self.eta_bias.get(route, {}).get(horizon_bucket(max(0.0, horizon_sec)))
-        p10, p90 = prior_spread(horizon_sec)
+        by_r = self.eta_bias.get(route, {})
+        bk = horizon_bucket(horizon_sec)
+        b = by_r.get(bk)
+        if (not b or b.get("n", 0) < 3) and horizon_sec < 0:
+            b = by_r.get(horizon_bucket(0.0))
+        p10, p90 = prior_spread(max(0.0, horizon_sec))
         if not b or b.get("n", 0) < 3:
             return 0.0, p10, p90, int(b["n"]) if b else 0
         n = float(b["n"]); w = n / (n + PRIOR_N)
@@ -122,11 +137,13 @@ def fit_model(store: Store, static: StaticGTFS, target: dict, now: float | None 
     model.n_arrivals = int(len(matched))
     model.n_days = int(pd.to_datetime(matched["arrival_ts"], unit="s", utc=True).dt.tz_convert(NY_TZ).dt.date.nunique())
 
-    # 1) ETA calibration from first-seen predictions.
-    good = matched[(matched["n_predictions"] >= 2) & (matched["confidence"] >= 0.8) & matched["first_pred_ts"].notna()]
+    # 1) ETA calibration from first-seen predictions (bucketed by PREDICTED lead time to avoid collider bias).
+    good = matched[(matched["n_predictions"] >= 2) & (matched["confidence"] >= 0.8) & matched["first_pred_ts"].notna() & matched["first_seen_ts"].notna()]
     for route, g in good.groupby("route_id"):
-        h = (g["arrival_ts"] - g["first_seen_ts"]).astype(float)
+        h = (g["first_pred_ts"] - g["first_seen_ts"]).astype(float)
         err = (g["arrival_ts"] - g["first_pred_ts"]).astype(float)
+        ok = np.isfinite(h) & np.isfinite(err) & (err.abs() < 3600)
+        h, err = h[ok], err[ok]
         buckets: dict = {}
         for bucket, e in err.groupby(h.map(horizon_bucket)):
             if len(e) >= 3:
@@ -143,10 +160,10 @@ def fit_model(store: Store, static: StaticGTFS, target: dict, now: float | None 
         if not up.empty:
             upm = match_arrivals(up, static, defaults.schedule_match_tolerance_sec)
             piv = upm.pivot_table(index="trip_key", columns="stop_id", values="lateness_sec", aggfunc="first")
-            tgt_lat = matched.set_index("trip_key")["lateness_sec"]
+            tgt_lat = matched.drop_duplicates("trip_key", keep="last").set_index("trip_key")["lateness_sec"]
             for route, ups in ups_by_route.items():
                 carries: dict = {}
-                rt_keys = matched[matched["route_id"] == str(route)]["trip_key"]
+                rt_keys = matched[matched["route_id"] == str(route)]["trip_key"].drop_duplicates()
                 for k, stop in enumerate(ups, start=1):
                     if stop not in piv.columns:
                         continue
@@ -156,9 +173,15 @@ def fit_model(store: Store, static: StaticGTFS, target: dict, now: float | None 
                     if ok.sum() < 5:
                         continue
                     xv, yv = x[ok].values.astype(float), y[ok].values.astype(float)
-                    slope, intercept = np.polyfit(xv, yv, 1) if np.std(xv) > 1e-6 else (1.0, float(np.mean(yv - xv)))
+                    if np.std(xv) > 1e-6:
+                        raw_slope, intercept = np.polyfit(xv, yv, 1)
+                    else:
+                        raw_slope, intercept = 1.0, float(np.mean(yv - xv))
+                    slope = float(np.clip(raw_slope, 0.0, 2.0))
+                    if slope != raw_slope:
+                        intercept = float(np.mean(yv - slope * xv))
                     resid = yv - (slope * xv + intercept)
-                    carries[str(k)] = {"slope": float(np.clip(slope, 0.0, 2.0)), "intercept": float(intercept),
+                    carries[str(k)] = {"slope": slope, "intercept": float(intercept),
                                        "resid_std": float(np.std(resid)), "n": int(ok.sum()), "stop_id": stop}
                 if carries:
                     model.lateness_carry[str(route)] = carries
@@ -171,8 +194,8 @@ def fit_model(store: Store, static: StaticGTFS, target: dict, now: float | None 
                 near = upm[(upm["stop_id"] == ups[0]) & (upm["route_id"].astype(str) == str(route))]
                 if len(near) < 8:
                     continue
-                near_flag = mt.flag_arrivals(near, None, defaults).set_index("trip_key")["is_gap"]
-                t_route = tgt_flag[tgt_flag["route_id"] == str(route)].set_index("trip_key")["is_gap"]
+                near_flag = mt.flag_arrivals(near, None, defaults).drop_duplicates("trip_key", keep="last").set_index("trip_key")["is_gap"]
+                t_route = tgt_flag[tgt_flag["route_id"] == str(route)].drop_duplicates("trip_key", keep="last").set_index("trip_key")["is_gap"]
                 both = pd.concat([t_route.rename("t"), near_flag.rename("u")], axis=1).dropna()
                 gaps_up = both[both["u"]]
                 if len(gaps_up) >= 3:
@@ -207,15 +230,27 @@ def fit_model(store: Store, static: StaticGTFS, target: dict, now: float | None 
                 if len(allsel) >= 3:
                     model.alert_effect["any"] = {"extra_sec": float(np.median(allsel) - np.median(base)), "n": int(len(allsel))}
 
-    # 5) Scheduled headway by hour (for gap thresholds at forecast time).
+    # 5) Scheduled headway by daytype (wkd / sat / sun) and hour so Sunday headways never leak onto Monday.
     sd = (datetime.fromtimestamp(now, NY_TZ) - timedelta(hours=3)).date()
+    rep_dates: dict[str, object] = {}
+    for off in range(7):
+        cand = sd - timedelta(days=off)
+        dt_key = _daytype(cand)
+        if dt_key not in rep_dates:
+            rep_dates[dt_key] = cand
     for route in target["routes"]:
-        ev = static.scheduled_stop_events(target["stop_id"], sd, [route]).sort_values("arrival_ts")
-        if ev.empty:
-            continue
-        ev["hour"] = (ev["arrival_sec"] // 3600) % 24
-        ev["hw"] = ev["arrival_ts"].diff()
-        model.sched_headway_by_hour[str(route)] = {str(int(h)): float(v) for h, v in ev.groupby("hour")["hw"].median().dropna().items()}
+        by_dt: dict[str, dict[str, float]] = {}
+        for dt_key, rep_d in rep_dates.items():
+            ev = static.scheduled_stop_events(target["stop_id"], rep_d, [route]).sort_values("arrival_ts")
+            if ev.empty:
+                continue
+            ev["hour"] = (ev["arrival_sec"] // 3600) % 24
+            ev["hw"] = ev["arrival_ts"].diff()
+            hw_map = {str(int(h)): float(v) for h, v in ev.groupby("hour")["hw"].median().dropna().items()}
+            if hw_map:
+                by_dt[dt_key] = hw_map
+        if by_dt:
+            model.sched_headway_by_hour[str(route)] = by_dt
     return model
 
 
@@ -254,10 +289,13 @@ def forecast_station(target: dict, trains: list, static: StaticGTFS, model: Prop
             e, n = model.alert_extra(c)
             if e > extra:
                 extra, n_alert = e, n
-        model_eta = eta + bias + extra
+        opt_shift = 0.0
         if t.position_lateness_sec is not None and t.lateness_sec is not None and t.position_lateness_sec > t.lateness_sec + 60:
-            model_eta += t.position_lateness_sec - t.lateness_sec     # the position proves the feed optimistic
-        eta_lo, eta_hi, source = eta + p10, eta + p90 + extra, "lookback"
+            opt_shift = float(t.position_lateness_sec - t.lateness_sec)     # the position proves the feed optimistic
+        model_eta = eta + bias + extra + opt_shift
+        eta_lo = min(model_eta, eta + p10 + opt_shift)
+        eta_hi = max(model_eta, eta + p90 + extra + opt_shift)
+        source = "lookback"
         if learned is not None and t.started:
             try:
                 lp = learned.predict(t, stop_id, feed_spread=(p90 - p10) if n_cal else 240.0)
@@ -287,11 +325,20 @@ def forecast_station(target: dict, trains: list, static: StaticGTFS, model: Prop
         })
     arrivals.sort(key=lambda a: a["model_eta_ts"])
     # Predicted headways per route and combined.
+    sd_now = (datetime.fromtimestamp(now, NY_TZ) - timedelta(hours=3)).date()
+    dt_now = _daytype(sd_now)
     sched_hw = {}
     for r in routes:
-        v = model.sched_headway_by_hour.get(r, {}).get(str(hour))
+        by_r = model.sched_headway_by_hour.get(r, {})
+        v = None
+        if isinstance(by_r.get(dt_now), dict):
+            v = by_r[dt_now].get(str(hour))
+        elif f"{dt_now}:{hour}" in by_r:
+            v = by_r[f"{dt_now}:{hour}"]
+        elif not any(k in by_r for k in ("wkd", "sat", "sun")) and not any(":" in str(k) for k in by_r):
+            v = by_r.get(str(hour))
         if v is None:
-            ev = static.scheduled_stop_events(stop_id, (datetime.fromtimestamp(now, NY_TZ) - timedelta(hours=3)).date(), [r]).sort_values("arrival_ts")
+            ev = static.scheduled_stop_events(stop_id, sd_now, [r]).sort_values("arrival_ts")
             win = ev[(ev["arrival_ts"] >= now - 2700) & (ev["arrival_ts"] <= now + 2700)]["arrival_ts"].diff().dropna()
             v = float(win.median()) if len(win) else None
         sched_hw[r] = v

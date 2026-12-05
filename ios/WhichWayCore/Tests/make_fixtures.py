@@ -38,13 +38,17 @@ def main() -> None:
     dw = pd.DataFrame({"trip_key": [f"t{i}" for i in range(120)], "route_id": "6", "direction": "N", "stop_id": "633N", "stopped_from_ts": 1.0, "stopped_to_ts": 2.0,
                        "dwell_sec": np.r_[np.full(60, 220.0), np.full(40, 500.0), np.full(20, 1300.0)], "polls": 3})
     model = cm.fit_client_model(es, a, dw, static, "2026-01-01")
+    # Exercise Tier 1 segment_excess parity on the synthetic line's stop ids (S0..S7)
+    model.setdefault("segment_excess", {"n": 0, "by_route": {}, "by_route_band": {}})
+    model["segment_excess"]["by_route"]["6"] = {"S2>S3": 25.0, "S3>S4": -12.0}
     line = _line()
     trains = [_train("held", 3, now, lateness=60.0, eff=250.0, sched=now + 40, pos={"status": "STOPPED_AT", "since_sec": 330, "holding": True, "stalled": False}),
+              _train("stalled", 2, now, lateness=120.0, eff=200.0, sched=now + 50, pos={"status": "IN_TRANSIT_TO", "since_sec": 350, "holding": False, "stalled": True, "expected_run_sec": 120.0}),
               _train("follower", 1, now, lateness=-20.0, sched=now + 80), _train("leader", 6, now, lateness=400.0, eff=400.0, sched=now + 30, step=80.0),
               _train("nosched", 2, now, lateness=None, eff=None), _train("twin", 1, now, lateness=30.0, sched=now + 95, step=110.0),
               dict(_train("timetable", 4, now, lateness=0.0, eff=200.0, sched=now + 60, pos={"status": "STOPPED_AT", "since_sec": 400, "holding": True, "stalled": False}),
                    timetable=True)]
-    trains[3]["effective_lateness_sec"] = None
+    trains[4]["effective_lateness_sec"] = None
     scenarios = list(cm.SCENARIOS)
     elapsed = [100, 200, 330, 1000, 5000]
     horizons = [-10, 0, 150, 700, 9000]

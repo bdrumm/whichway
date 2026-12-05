@@ -111,15 +111,15 @@ function schedHeadway(sched, route, now) {
 // Where the train is, whether it is holding or stalled, and how late its position proves it to be.
 function describePosition(veh, line, targetStop, schedTarget, now, C) {
   const since = veh.timestamp ? Math.max(0, now - veh.timestamp) : null;
-  const stops = line ? line.stops : [], names = line ? line.names : [];
+  const stops = line ? line.stops : [], names = line ? line.names : [], runSec = lineRunSec(line, now);
   const j = stops.indexOf(veh.stop_id), k = stops.indexOf(targetStop);
   let holding = false, stalled = false, expectedRun = null, positionLateness = null;
   const atTerminal = j === 0 || (j >= 0 && j === stops.length - 1);
   if (veh.status === "STOPPED_AT") holding = since != null && since >= C.hold_sec && !atTerminal;   // waiting or relaying at a terminal is not a hold
-  else if (since != null && j > 0 && line.run_sec[j - 1] != null) { expectedRun = line.run_sec[j - 1]; stalled = since > expectedRun + C.stall_slack_sec; }
+  else if (since != null && j > 0 && runSec[j - 1] != null) { expectedRun = runSec[j - 1]; stalled = since > expectedRun + C.stall_slack_sec; }
   if (schedTarget != null && j >= 0 && k >= 0 && j <= k) {
     // scheduled time at the position stop ~ scheduled time at the target minus the canonical running time in between
-    let run = 0, ok = true; for (let q = j; q < k; q++) { if (line.run_sec[q] == null) { ok = false; break; } run += line.run_sec[q]; }
+    let run = 0, ok = true; for (let q = j; q < k; q++) { if (runSec[q] == null) { ok = false; break; } run += runSec[q]; }
     if (ok) { const remaining = veh.status === "STOPPED_AT" ? 0 : (expectedRun != null ? Math.max(0, expectedRun - since) : 0); positionLateness = now + remaining - (schedTarget - run); }
   }
   return { status: veh.status, stop_id: veh.stop_id, stop_name: j >= 0 ? names[j] : veh.stop_id, since_sec: since, holding, stalled, at_origin: atTerminal, expected_run_sec: expectedRun, position_lateness_sec: positionLateness };
@@ -159,7 +159,7 @@ export function computeBoard(schedule, feeds, now, model = null) {
       // position proves it optimistic, plus the expected remaining hold for a held train (see predictTrain)
       const timetable = isTimetableTrip(tu.stops.map(s => s.arrival ?? s.departure));
       const pe = predictTrain({ trip_id: tu.trip.trip_id, route, next_idx: 0, points: [[0, eta]], lateness_sec: lateness, effective_lateness_sec: effective, sched_ts: null, timetable,
-        position: pos ? { status: pos.status, since_sec: pos.since_sec, holding: !!pos.holding, stalled: !!pos.stalled } : null }, { stops: [], run_sec: [] }, model, now, "baseline").points[0];
+        position: pos ? { status: pos.status, since_sec: pos.since_sec, holding: !!pos.holding, stalled: !!pos.stalled, expected_run_sec: pos.expected_run_sec ?? null } : null }, { stops: [], run_sec: [] }, model, now, "baseline").points[0];
       arrivals.push({ key, trip_id: tu.trip.trip_id, train_id: tu.trip.train_id, route, feed: tu.feed, eta_ts: eta, sched_ts: sched, sched_method: schedMethod, lateness_sec: lateness, effective_lateness_sec: effective,
         stops_away: i, next_stop_id: tu.stops[0] && tu.stops[0].stop_id, started, position: pos, corroboration, timetable,
         model_eta_ts: pe ? pe.eta_ts : null, model_lo_ts: pe ? pe.lo_ts : null, model_hi_ts: pe ? pe.hi_ts : null,
@@ -182,7 +182,11 @@ export function computeBoard(schedule, feeds, now, model = null) {
         for (const a of arrivals) {
           if (a.route !== r) continue;
           let t = a.eta_ts;
-          if (a.position && (a.position.holding || a.position.stalled)) { a.hold_extra_sec = model && model.hold_survival ? remainingHold(model.hold_survival, a.position.since_sec || 0).p90 : C.hold_extra_sec; t += a.hold_extra_sec; }
+          if (a.position && (a.position.holding || a.position.stalled)) {
+            const el = a.position.stalled && !a.position.holding ? Math.max(0, (a.position.since_sec || 0) - (a.position.expected_run_sec || 0)) : (a.position.since_sec || 0);
+            a.hold_extra_sec = model && model.hold_survival ? remainingHold(model.hold_survival, el).p90 : C.hold_extra_sec;
+            t += a.hold_extra_sec;
+          }
           if (a.corroboration === "feed_optimistic") t += a.position.position_lateness_sec - a.lateness_sec;
           if (prev != null && t < prev + C.min_headway_sec) t = prev + C.min_headway_sec;
           a.hold_eta_ts = t; prev = t;
@@ -195,25 +199,43 @@ export function computeBoard(schedule, feeds, now, model = null) {
   return { now, summary, targets, hold_model: !!(model && model.hold_survival && model.hold_survival.n_holds) };
 }
 
-const runBetween = (line, a, b) => { let run = 0; for (let q = a; q < b; q++) { if (line.run_sec[q] == null) return null; run += line.run_sec[q]; } return run; };
+function lineRunSec(line, ts = null) {
+  if (!line) return [];
+  if (ts != null && line.run_sec_by_band) {
+    const b = line.run_sec_by_band[bandAt(ts)];
+    if (b && b.length) return b;
+  }
+  return line.run_sec || [];
+}
+const runBetween = (line, a, b, ts = null) => { const rs = lineRunSec(line, ts); let run = 0; for (let q = a; q < b; q++) { if (rs[q] == null) return null; run += rs[q]; } return run; };
 const vehKey = trip => `${trip.start_date || ""}|${trip.trip_id}`;
 
 // Vehicle observations across polls (page lifetime): the feed timestamp is the moment a state began, so seeing
 // "in transit to X" (departure) and later "stopped at X" (arrival) times the segment exactly.
+// Preserve the IN_TRANSIT_TO departure timestamp across an intermediate INCOMING_AT poll for the same stop.
 const trainHistory = new Map();
+export function resetTrainHistory() { trainHistory.clear(); }
 export function observeVehicle(key, veh, now, line = null) {
   if (!veh || !veh.stop_id || !veh.timestamp || veh.timestamp > now + 60) return null;
   const status = veh.status || "IN_TRANSIT_TO";
   const prev = trainHistory.get(key);
   let lastRun = prev ? prev.lastRun : null, lastStopped = prev ? prev.lastStopped : null;
-  if (prev && status === "STOPPED_AT" && prev.status !== "STOPPED_AT" && prev.stop_id === veh.stop_id && veh.timestamp > prev.ts) {
-    // the departure stop: the last stop we saw it stopped at, else the line's previous stop (the timestamps are exact either way)
-    let from = prev.lastStopped && prev.lastStopped !== veh.stop_id ? prev.lastStopped : null, assumed = false;
-    if (!from && line) { const j = line.stops.indexOf(veh.stop_id); if (j > 0) { from = line.stops[j - 1]; assumed = true; } }
-    if (from) lastRun = { from_stop: from, to_stop: veh.stop_id, depart_ts: prev.ts, arrive_ts: veh.timestamp, run_sec: veh.timestamp - prev.ts, assumed_from: assumed };
+  let departTs = null;
+  if (status === "STOPPED_AT") {
+    const dep = prev && prev.status !== "STOPPED_AT" && prev.stop_id === veh.stop_id ? (prev.departTs ?? prev.ts) : null;
+    if (dep != null && veh.timestamp > dep) {
+      // the departure stop: the last stop we saw it stopped at, else the line's previous stop (the timestamps are exact either way)
+      let from = prev.lastStopped && prev.lastStopped !== veh.stop_id ? prev.lastStopped : null, assumed = false;
+      if (!from && line) { const j = line.stops.indexOf(veh.stop_id); if (j > 0) { from = line.stops[j - 1]; assumed = true; } }
+      if (from) lastRun = { from_stop: from, to_stop: veh.stop_id, depart_ts: dep, arrive_ts: veh.timestamp, run_sec: veh.timestamp - dep, assumed_from: assumed };
+    }
+    lastStopped = veh.stop_id;
+  } else {
+    if (prev && prev.status !== "STOPPED_AT" && prev.stop_id === veh.stop_id) departTs = prev.departTs ?? prev.ts;
+    else departTs = veh.timestamp;
+    if (prev && prev.status === "STOPPED_AT" && prev.stop_id !== veh.stop_id) lastStopped = prev.stop_id;
   }
-  if (status === "STOPPED_AT") lastStopped = veh.stop_id; else if (prev && prev.status === "STOPPED_AT" && prev.stop_id !== veh.stop_id) lastStopped = prev.stop_id;
-  trainHistory.set(key, { status, stop_id: veh.stop_id, ts: veh.timestamp, lastStopped, lastRun });
+  trainHistory.set(key, { status, stop_id: veh.stop_id, ts: veh.timestamp, departTs, lastStopped, lastRun });
   return lastRun;
 }
 /** Forget vehicles not seen for ``maxAgeSec`` (a long-lived caller, like the engine Worker, calls this hourly). */
@@ -261,20 +283,21 @@ export function lineBoard(schedule, lineSched, feeds, route, direction, now) {
     for (const [st, li, ts] of lineSched || []) {
       if (li < j || Math.abs(ts - eta) > 4 * 3600) continue;
       if (st === stem) { if (best == null || Math.abs(ts - eta) < Math.abs(best[1] - eta)) best = [li, ts]; continue; }
-      const run = runBetween(line, j, li); if (run == null) continue;
+      const run = runBetween(line, j, li, eta); if (run == null) continue;
       const at = ts - run;   // this trip's scheduled time at the train's next stop
       if (Math.abs(at - eta) <= NEAREST_TOL_SEC && (near == null || Math.abs(at - eta) < Math.abs(near - eta))) near = at;
     }
-    if (best) { const run = runBetween(line, j, best[0]); if (run != null) { sched = best[1] - run; schedMethod = "trip_stem"; } }
+    if (best) { const run = runBetween(line, j, best[0], eta); if (run != null) { sched = best[1] - run; schedMethod = "trip_stem"; } }
     if (sched == null && near != null) { sched = near; schedMethod = "nearest"; }
     const lateness = sched != null ? eta - sched : null;
     let pos = null, corroboration = "position_unknown", effective = lateness;
+    const runNow = lineRunSec(line, now);
     if (hasPos) {
       const pj = idx.get(veh.stop_id), since = Math.max(0, now - veh.timestamp);
       let holding = false, stalled = false, expectedRun = null, plate = null;
       if (veh.status === "STOPPED_AT") holding = since >= C.hold_sec && pj !== 0 && pj !== line.stops.length - 1;
-      else if (pj != null && pj > 0 && line.run_sec[pj - 1] != null) { expectedRun = line.run_sec[pj - 1]; stalled = since > expectedRun + C.stall_slack_sec; }
-      if (sched != null && pj != null && pj <= j) { const run = runBetween(line, pj, j); if (run != null) { const remaining = veh.status === "STOPPED_AT" ? 0 : (expectedRun != null ? Math.max(0, expectedRun - since) : 0); plate = now + remaining - (sched - run); } }
+      else if (pj != null && pj > 0 && runNow[pj - 1] != null) { expectedRun = runNow[pj - 1]; stalled = since > expectedRun + C.stall_slack_sec; }
+      if (sched != null && pj != null && pj <= j) { const run = runBetween(line, pj, j, eta); if (run != null) { const remaining = veh.status === "STOPPED_AT" ? 0 : (expectedRun != null ? Math.max(0, expectedRun - since) : 0); plate = now + remaining - (sched - run); } }
       pos = { status: veh.status, stop_id: veh.stop_id, stop_idx: pj ?? null, stop_name: pj != null ? line.names[pj] : veh.stop_id, since_sec: since, holding, stalled, expected_run_sec: expectedRun, position_lateness_sec: plate };
       if (plate != null && lateness != null) { corroboration = plate - lateness > 60 ? "feed_optimistic" : "agree"; effective = Math.max(lateness, plate); }
     }
@@ -480,8 +503,9 @@ export function pathTrips(boards, schedule, option, now, maxN = 5) {
 export const journeyFeeds = schedule => [...new Set((schedule.journeys || []).flatMap(j => j.legs.flatMap(l => l.routes.map(r => (schedule.route_feeds || {})[r]))).filter(Boolean))];
 
 /** Itineraries for every configured journey straight from the feeds: board the next train of the leg's routes at the
- *  origin, ride to the leg's destination using that train's own ETA there, walk the transfer, repeat. */
-export function planJourneys(schedule, feeds, now, maxOptions = 4) {
+ *  origin, ride to the leg's destination using that train's own ETA there (calibrated by ``model`` when present),
+ *  walk the transfer, repeat. */
+export function planJourneys(schedule, feeds, now, maxOptions = 4, model = null) {
   const C = { hold_sec: 150, stall_slack_sec: 120, ...(schedule.constants || {}) };
   const trips = [], vehicles = new Map();
   for (const fd of Object.values(feeds)) { for (const tu of fd.trips) if (tu.trip && tu.trip.trip_id && tu.stops.length) trips.push(tu); for (const v of fd.vehicles) if (v.trip && v.trip.trip_id) vehicles.set(vehKey(v.trip), v); }
@@ -489,8 +513,36 @@ export function planJourneys(schedule, feeds, now, maxOptions = 4) {
     const veh = vehicles.get(vehKey(tu.trip)); if (!(veh && veh.stop_id && veh.timestamp && veh.timestamp <= now + 60)) return null;
     const since = Math.max(0, now - veh.timestamp), status = veh.status || "IN_TRANSIT_TO";
     const line = schedule.lines[`${tu.trip.route_id}_${(tu.stops[0].stop_id || "").slice(-1)}`]; const j = line ? line.stops.indexOf(veh.stop_id) : -1;
-    const run = j > 0 && line ? line.run_sec[j - 1] : null;
-    return { status, stop_id: veh.stop_id, stop_name: j >= 0 ? line.names[j] : veh.stop_id, since_sec: since, holding: status === "STOPPED_AT" && since >= C.hold_sec && j !== 0 && !(line && j === line.stops.length - 1), stalled: status !== "STOPPED_AT" && run != null && since > run + C.stall_slack_sec };
+    const rs = lineRunSec(line, now);
+    const run = j > 0 && line ? rs[j - 1] : null;
+    return { status, stop_id: veh.stop_id, stop_name: j >= 0 ? line.names[j] : veh.stop_id, since_sec: since, expected_run_sec: run ?? null,
+      holding: status === "STOPPED_AT" && since >= C.hold_sec && j !== 0 && !(line && j === line.stops.length - 1),
+      stalled: status !== "STOPPED_AT" && run != null && since > run + C.stall_slack_sec };
+  };
+  const modelPredict = (tu, fromStop, toStop, boardFeed, arriveFeed, st) => {
+    if (!model) return null;
+    const route = tu.trip.route_id, dir = (tu.stops[0].stop_id || "").slice(-1);
+    const line = schedule.lines[`${route}_${dir}`] || { stops: [], run_sec: [] };
+    const timetable = isTimetableTrip(tu.stops.map(s => s.arrival ?? s.departure));
+    const idxMap = new Map((line.stops || []).map((s, q) => [s, q]));
+    const fi = idxMap.get(fromStop), ti = idxMap.get(toStop);
+    const pts = [];
+    if (fi != null && ti != null && ti > fi) {
+      for (const s of tu.stops) { const q = idxMap.get(s.stop_id), t = s.arrival ?? s.departure; if (q != null && t != null) pts.push([q, t]); }
+    }
+    const useLine = pts.length >= 2 && pts.some(p => p[0] === fi) && pts.some(p => p[0] === ti);
+    const pTrain = {
+      trip_id: tu.trip.trip_id, route, next_idx: useLine ? pts[0][0] : 0,
+      points: useLine ? pts : [[0, boardFeed], [1, arriveFeed]],
+      lateness_sec: null, effective_lateness_sec: null, sched_ts: null, timetable,
+      position: st ? { status: st.status, since_sec: st.since_sec, holding: !!st.holding, stalled: !!st.stalled, expected_run_sec: st.expected_run_sec ?? null } : null,
+    };
+    const pr = predictTrain(pTrain, useLine ? line : { stops: [], run_sec: [] }, model, now, "baseline");
+    const pf = pr.points.find(p => p.idx === (useLine ? fi : 0));
+    const pt = pr.points.find(p => p.idx === (useLine ? ti : 1));
+    if (!pf || !pt) return null;
+    const board = pf.eta_ts, arrive = Math.max(board + 30, pt.eta_ts);
+    return { board_ts: board, arrive_ts: arrive, board_lo_ts: pf.lo_ts, arrive_lo_ts: pt.lo_ts, arrive_hi_ts: pt.hi_ts, hold_extra_sec: pr.hold_extra_sec };
   };
   // trains serving (from -> to) for a leg: [board_ts, arrive_ts, trip]
   const rides = (leg, notBefore) => {
@@ -499,12 +551,16 @@ export function planJourneys(schedule, feeds, now, maxOptions = 4) {
       if (!leg.routes.includes(tu.trip.route_id)) continue;
       const i = tu.stops.findIndex(s => s.stop_id === leg.from_stop); if (i < 0) continue;
       const k = tu.stops.findIndex((s, q) => q > i && s.stop_id === leg.to_stop); if (k < 0) continue;
-      const board = tu.stops[i].departure ?? tu.stops[i].arrival, arrive = tu.stops[k].arrival ?? tu.stops[k].departure;
-      if (board == null || arrive == null || board < notBefore) continue;
+      const boardFeed = tu.stops[i].departure ?? tu.stops[i].arrival, arriveFeed = tu.stops[k].arrival ?? tu.stops[k].departure;
+      if (boardFeed == null || arriveFeed == null) continue;
+      const st = state(tu);
+      const mp = modelPredict(tu, leg.from_stop, leg.to_stop, boardFeed, arriveFeed, st);
+      const board = mp ? mp.board_ts : boardFeed, arrive = mp ? mp.arrive_ts : arriveFeed;
+      if (board < notBefore) continue;
       const veh = vehicles.get(vehKey(tu.trip));
       // a trip still in the yard is listed with its timetable: usable, but shown as not departed
       const started = !!(veh && veh.stop_id && veh.timestamp && veh.timestamp <= now + 60) || tu.trip.is_assigned === true;
-      out.push({ board_ts: board, arrive_ts: arrive, tu, started });
+      out.push({ board_ts: board, arrive_ts: arrive, feed_board_ts: boardFeed, feed_arrive_ts: arriveFeed, mp, st, tu, started });
     }
     return out.sort((a, b) => a.board_ts - b.board_ts);
   };
@@ -517,16 +573,19 @@ export function planJourneys(schedule, feeds, now, maxOptions = 4) {
         const leg = j.legs[li], transfer = li ? (leg.transfer_min || 0) * 60 : 0;
         const ride = li === 0 ? first : rides(leg, t + transfer)[0];
         if (!ride) { ok = false; break; }
-        const st = state(ride.tu), desc = ride.tu.trip;
+        const st = ride.st, desc = ride.tu.trip, mp = ride.mp;
         legs.push({ route: desc.route_id, trip_id: desc.trip_id, train_id: desc.train_id, started: ride.started, from_name: leg.from_name, to_name: leg.to_name, board_ts: ride.board_ts, arrive_ts: ride.arrive_ts,
           wait_sec: ride.board_ts - t - transfer, transfer_sec: transfer, ride_sec: ride.arrive_ts - ride.board_ts, position: st, holding: !!(st && st.holding), stalled: !!(st && st.stalled),
-          connection_margin_sec: li ? ride.board_ts - t - transfer : null });
+          connection_margin_sec: li ? ride.board_ts - t - transfer : null,
+          ...(mp ? { ride_source: "client_model", feed_board_ts: ride.feed_board_ts, feed_arrive_ts: ride.feed_arrive_ts, arrive_lo_ts: mp.arrive_lo_ts, arrive_hi_ts: mp.arrive_hi_ts } : {}) });
         t = ride.arrive_ts;
       }
       if (!ok) continue;
       const warnings = legs.filter(l => l.holding || l.stalled).map(l => `${l.route} train ${(l.train_id || l.trip_id).trim()} is ${l.holding ? "holding" : "stalled"} at ${l.position.stop_name}`);
       const tight = legs.filter(l => l.connection_margin_sec != null && l.connection_margin_sec < 120).map(l => `tight connection at ${l.from_name}: ${Math.round(l.connection_margin_sec / 60)} min`);
-      options.push({ depart_ts: legs[0].board_ts, arrive_ts: t, total_sec: t - now, routes: legs.map(l => l.route), legs, warnings: warnings.concat(tight) });
+      const lastLeg = legs[legs.length - 1];
+      options.push({ depart_ts: legs[0].board_ts, arrive_ts: t, total_sec: t - now, routes: legs.map(l => l.route), legs, warnings: warnings.concat(tight),
+        ...(lastLeg && lastLeg.arrive_lo_ts != null ? { total_lo_sec: Math.max(0, lastLeg.arrive_lo_ts - now), total_hi_sec: Math.max(t - now, lastLeg.arrive_hi_ts - now) } : {}) });
     }
     options.sort((a, b) => a.arrive_ts - b.arrive_ts);
     journeys.push({ id: j.id, label: j.label, options, best: options[0] || null });
@@ -617,6 +676,7 @@ export function bandAt(ts) {
   for (const p of NY_PARTS.formatToParts(new Date(ts * 1000))) { if (p.type === "hour") hour = Number(p.value) % 24; else if (p.type === "weekday") wd = Math.max(0, WEEKDAYS.indexOf(p.value)); }
   return BAND_NAMES[bandOfHour(hour, wd)];
 }
+export const DEFAULT_BLEND_RHO = 0.85;
 /** Lateness-carry coefficients for k stops ahead: route × band, else route, else band, else all routes. */
 export function carryAt(model, route, k, band = null) {
   const lc = (model && model.lateness_carry) || {};
@@ -625,7 +685,28 @@ export function carryAt(model, route, k, band = null) {
   if (!t && band && lc.by_band) t = lc.by_band[band];
   if (!t) t = lc.all;
   if (!t || k < 1 || k > (t.slope || []).length) return null;
-  return { slope: t.slope[k - 1], intercept: t.intercept[k - 1], resid_std: t.resid_std[k - 1] };
+  const rstd = Number(t.resid_std[k - 1]);
+  const p10Off = (t.p10_off && t.p10_off[k - 1] != null) ? Number(t.p10_off[k - 1]) : -1.28 * rstd;
+  const p90Off = (t.p90_off && t.p90_off[k - 1] != null) ? Number(t.p90_off[k - 1]) : 1.28 * rstd;
+  return { slope: t.slope[k - 1], intercept: t.intercept[k - 1], resid_std: rstd, p10_off: p10Off, p90_off: p90Off };
+}
+/** Centered k=1 segment excess offset (seconds) for ``fromStop -> toStop`` on ``route`` in ``band``, or 0. */
+export function segmentExcessAt(model, route, fromStop, toStop, band = null) {
+  const seg = (model && model.segment_excess) || null;
+  if (!seg) return 0;
+  const sk = `${fromStop}>${toStop}`;
+  if (band && seg.by_route_band && seg.by_route_band[route] && seg.by_route_band[route][band] && seg.by_route_band[route][band][sk] != null) {
+    return Number(seg.by_route_band[route][band][sk]);
+  }
+  if (seg.by_route && seg.by_route[route] && seg.by_route[route][sk] != null) return Number(seg.by_route[route][sk]);
+  return 0;
+}
+/** Empirical error correlation rho between feed and state estimates at horizon k (default 0.85). */
+export function blendRhoAt(model, k) {
+  const raw = (model && model.blend_rho != null) ? model.blend_rho : (model && model.constants && model.constants.blend_rho != null ? model.constants.blend_rho : null);
+  if (Array.isArray(raw)) return (k >= 1 && k <= raw.length && raw[k - 1] != null) ? Math.min(Math.max(Number(raw[k - 1]), 0), 0.99) : DEFAULT_BLEND_RHO;
+  if (typeof raw === "number" && Number.isFinite(raw)) return Math.min(Math.max(raw, 0), 0.99);
+  return DEFAULT_BLEND_RHO;
 }
 /** Expected / p50 / p90 remaining hold for a train held `elapsed` seconds (linear between the grid points). */
 export function remainingHold(sv, elapsed) {
@@ -647,34 +728,66 @@ export function predictTrain(train, line, model, now, scenario = "baseline") {
   const timetable = !!train.timetable;   // the feed is only playing the timetable: its calibration, no carry, no hold
   const lat = train.lateness_sec, eff = train.effective_lateness_sec != null ? train.effective_lateness_sec : lat;
   const optimistic = (eff != null && lat != null && !timetable) ? Math.max(0, eff - lat) : 0;
+  const band = bandAt(now);
+  const run = (line && line.run_sec_by_band && line.run_sec_by_band[band] && line.run_sec_by_band[band].length) ? line.run_sec_by_band[band] : ((line && line.run_sec) || []);
+  const stops = (line && line.stops) || [];
   const pos = train.position || {}; const held = !!(pos.holding || pos.stalled) && !timetable;
   let extra = 0;
-  if (held) { const rem = remainingHold(model && model.hold_survival, Number(pos.since_sec || 0)); extra = ({ baseline: rem.expected, hold_persists: rem.p90, clears_now: 0 })[scenario] ?? rem.expected; }
+  if (held) {
+    let elapsed = Math.max(0, Number(pos.since_sec || 0));
+    if (pos.stalled && !pos.holding) {
+      const expRun = pos.expected_run_sec != null ? Number(pos.expected_run_sec) : (nextIdx > 0 && nextIdx - 1 < run.length && run[nextIdx - 1] != null ? Number(run[nextIdx - 1]) : 0);
+      elapsed = Math.max(0, elapsed - expRun);
+    }
+    const rem = remainingHold(model && model.hold_survival, elapsed);
+    extra = ({ baseline: rem.expected, hold_persists: rem.p90, clears_now: 0 })[scenario] ?? rem.expected;
+  }
   out.hold_extra_sec = extra;
-  const run = line.run_sec || []; const schedNext = train.sched_ts; const band = bandAt(now);
-  let prevT = null;
+  const schedNext = train.sched_ts;
+  let prevT = null, prevLo = null, prevHi = null;
   for (const [idx, feed] of pts) {
     const h = feed - now; const cal = calibrationAt(model, route, h, timetable);
-    const etaF = feed + Number(cal.bias) + optimistic;
-    const varF = Math.max(((Number(cal.p90) - Number(cal.p10)) / 2.56) ** 2, 1);
-    let eta = etaF, lo = feed + Number(cal.p10) + optimistic, hi = feed + Number(cal.p90) + optimistic, source = "feed";
+    const biasF = Number(cal.bias), p10F = Number(cal.p10), p90F = Number(cal.p90);
+    const etaF = feed + biasF + optimistic;
+    const loOffF = p10F - biasF, hiOffF = p90F - biasF;
+    const widthF = Math.max(hiOffF - loOffF, 1);
+    const sdF = Math.max(widthF / 2.56, 1), varF = sdF * sdF;
+    let eta = etaF, lo = feed + p10F + optimistic, hi = feed + p90F + optimistic, source = "feed";
     const k = idx - nextIdx;
     if (schedNext != null && eff != null && k >= 1 && !timetable) {
       let runSum = 0, ok = true;
       for (let s = nextIdx; s < idx; s++) { const r = s < run.length ? run[s] : null; if (r == null) { ok = false; break; } runSum += Number(r); }
       const carry = carryAt(model, route, k, band);
       if (ok && carry) {
-        const schedD = Number(schedNext) + runSum; const etaS = schedD + Number(carry.intercept) + Number(carry.slope) * Number(eff);
-        const varS = Math.max(Number(carry.resid_std) ** 2, 1); const w = varF / (varF + varS);
-        eta = w * etaS + (1 - w) * etaF; const sd = Math.sqrt(1 / (1 / varF + 1 / varS)); lo = eta - 1.28 * sd; hi = eta + 1.28 * sd; source = "blend";
+        let segSum = 0;
+        for (let s = nextIdx; s < idx; s++) if (s + 1 < stops.length) segSum += segmentExcessAt(model, route, stops[s], stops[s + 1], band);
+        const schedD = Number(schedNext) + runSum;
+        const etaS = schedD + Number(carry.intercept) + Number(carry.slope) * Number(eff) + segSum;
+        const sdS = Math.max(Number(carry.resid_std), 1), varS = sdS * sdS;
+        const w = varF / (varF + varS);
+        eta = w * etaS + (1 - w) * etaF;
+        const rho = blendRhoAt(model, k);
+        const varB = w * w * varS + (1 - w) * (1 - w) * varF + 2 * w * (1 - w) * rho * sdS * sdF;
+        const sdB = Math.sqrt(Math.max(varB, 1));
+        const widthB = 2.56 * sdB;
+        const loShareF = Math.max(0, -loOffF) / Math.max(hiOffF - loOffF, 1e-6);
+        const loShareS = Math.max(0, -Number(carry.p10_off)) / Math.max(Number(carry.p90_off) - Number(carry.p10_off), 1e-6);
+        const loShare = Math.min(Math.max(w * loShareS + (1 - w) * loShareF, 0.05), 0.95);
+        lo = eta - loShare * widthB;
+        hi = eta + (1 - loShare) * widthB;
+        source = "blend";
       }
     }
     eta += extra; lo += extra; hi += extra;
     let t = Math.max(eta, now);
     if (prevT != null && t < prevT + MIN_STOP_GAP_SEC) t = prevT + MIN_STOP_GAP_SEC;
     const shift = t - eta;
-    out.points.push({ idx, feed_ts: feed, eta_ts: t, lo_ts: lo + shift, hi_ts: hi + shift, source });
-    prevT = t;
+    let loT = Math.max(now, Math.min(t, lo + shift));
+    let hiT = Math.max(t, hi + shift);
+    if (prevLo != null) loT = Math.max(loT, Math.min(t, prevLo));
+    if (prevHi != null) hiT = Math.max(hiT, prevHi);
+    out.points.push({ idx, feed_ts: feed, eta_ts: t, lo_ts: loT, hi_ts: hiT, source });
+    prevT = t; prevLo = loT; prevHi = hiT;
   }
   return out;
 }
@@ -704,7 +817,7 @@ export function predictLine(trains, line, model, now, scenario = "baseline", min
 /** A lineBoard() train in the predictor's input form. */
 export const predictorInput = lb => (lb.trains || []).map(t => ({ trip_id: t.trip_id, route: t.route, next_idx: t.next_idx, points: t.points.map(p => Array.isArray(p) ? [p[0], p[1]] : [p.idx, p.ts]),
   lateness_sec: t.lateness_sec, effective_lateness_sec: t.effective_lateness_sec, sched_ts: t.sched_ts, timetable: !!t.timetable,
-  position: t.position ? { status: t.position.status, since_sec: t.position.since_sec, holding: !!t.position.holding, stalled: !!t.position.stalled } : null }));
+  position: t.position ? { status: t.position.status, since_sec: t.position.since_sec, holding: !!t.position.holding, stalled: !!t.position.stalled, expected_run_sec: t.position.expected_run_sec ?? null } : null }));
 /** Predictions for a board under every scenario that matters: baseline always, the hold scenarios when a train is held. */
 export function predictBoard(lb, line, model, now) {
   const input = predictorInput(lb); const out = { baseline: predictLine(input, line, model, now, "baseline") };

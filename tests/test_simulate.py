@@ -71,3 +71,36 @@ def test_hold_model_scales_the_scenarios_to_the_time_already_held(static):
     assert sc and sc["headline"] and "90th percentile" in sc["headline"]
     live = build_live(feeds, None, static, [{"id": "gc", "stop_id": "631N", "routes": ["6"], "direction": "N", "label": "GC", "station_name": "GC", "upstream": {}}], None, now, hold_model=hm)
     assert live["simulation"][0]["scenarios"]["hold_persists"]["hold_model"] is True
+
+
+def test_simulate_line_tied_next_idx_orders_leader_before_follower(static):
+    """Two trains approaching the exact same next stop must be ordered by EARLIER ETA first (not reversed!)."""
+    from mta_delay_insights.realtime.status import LiveTrain
+    seq = static.canonical_stop_sequence("6", "N")
+    now = 1_700_000_000.0
+    rem = seq[3:]
+    leader = LiveTrain(trip_id="lead", route_id="6", direction="N", start_date="20260901", feed="1234567S",
+                       stops=[(s, now + 60 + 120 * i) for i, s in enumerate(rem)], next_stop_id=rem[0], next_eta_ts=now + 60)
+    follower = LiveTrain(trip_id="follow", route_id="6", direction="N", start_date="20260901", feed="1234567S",
+                         stops=[(s, now + 300 + 120 * i) for i, s in enumerate(rem)], next_stop_id=rem[0], next_eta_ts=now + 300)
+    # Pass follower before leader to ensure sorting decides the order
+    res = simulate_line([follower, leader], static, "6", "N", now)
+    assert [t["trip_id"] for t in res["trains"]] == ["lead", "follow"]
+    by_id = {t["trip_id"]: t for t in res["trains"]}
+    assert by_id["lead"]["knock_on_sec"] == 0 and by_id["follow"]["knock_on_sec"] == 0
+    assert by_id["lead"]["points"][0][1] == round(now + 60)
+    assert by_id["follow"]["points"][0][1] == round(now + 300)
+
+
+def test_simulate_stalled_train_uses_excess_stall_time():
+    from mta_delay_insights.realtime.client_model import ELAPSED_GRID, remaining_hold
+    from mta_delay_insights.realtime.simulate import hold_extra_for
+    from mta_delay_insights.realtime.status import LiveTrain
+    hm = {"elapsed": list(ELAPSED_GRID), "expected": [100.0, 200.0, 300.0, 450.0, 600.0, 900.0],
+          "p50": [80.0, 160.0, 240.0, 360.0, 480.0, 720.0], "p90": [300.0, 450.0, 600.0, 800.0, 1000.0, 1400.0],
+          "clears_2min": [0.5] * 6}
+    stalled = LiveTrain(trip_id="st", route_id="6", direction="N", start_date="20260901", feed="f", stops=[],
+                        stalled=True, holding=False, since_update_sec=360.0, expected_run_sec=210.0)
+    # Excess stall time = 360 - 210 = 150s -> expected 100s (NOT 300s from elapsed=360s!)
+    assert hold_extra_for(stalled, "baseline", 600.0, hm) == remaining_hold(hm, 150.0)["expected"]
+    assert hold_extra_for(stalled, "hold_persists", 600.0, hm) == remaining_hold(hm, 150.0)["p90"]

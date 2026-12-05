@@ -196,14 +196,17 @@ def test_js_predictor_matches_python(static, tmp_path):
     dw = pd.DataFrame({"trip_key": [f"t{i}" for i in range(120)], "route_id": "6", "direction": "N", "stop_id": "633N", "stopped_from_ts": 1.0, "stopped_to_ts": 2.0,
                        "dwell_sec": np.r_[np.full(60, 220.0), np.full(40, 500.0), np.full(20, 1300.0)], "polls": 3})
     model = cm.fit_client_model(es, a, dw, static, "2026-01-01")
+    model.setdefault("segment_excess", {"n": 0, "by_route": {}, "by_route_band": {}})
+    model["segment_excess"]["by_route"]["6"] = {"S2>S3": 25.0, "S3>S4": -12.0}
     assert model["eta_calibration"]["timetable"]["n"] == len(tt)
     line = _line()
     trains = [_train("held", 3, now, lateness=60.0, eff=250.0, sched=now + 40, pos={"status": "STOPPED_AT", "since_sec": 330, "holding": True, "stalled": False}),
+              _train("stalled", 2, now, lateness=120.0, eff=200.0, sched=now + 50, pos={"status": "IN_TRANSIT_TO", "since_sec": 350, "holding": False, "stalled": True, "expected_run_sec": 120.0}),
               _train("follower", 1, now, lateness=-20.0, sched=now + 80), _train("leader", 6, now, lateness=400.0, eff=400.0, sched=now + 30, step=80.0),
               _train("nosched", 2, now, lateness=None, eff=None), _train("twin", 1, now, lateness=30.0, sched=now + 95, step=110.0),
               dict(_train("timetable", 4, now, lateness=0.0, eff=200.0, sched=now + 60, pos={"status": "STOPPED_AT", "since_sec": 400, "holding": True, "stalled": False}),
                    timetable=True)]
-    trains[3]["effective_lateness_sec"] = None
+    trains[4]["effective_lateness_sec"] = None
     inp = {"trains": trains, "line": line, "model": model, "now": now, "scenarios": list(cm.SCENARIOS), "elapsed": [100, 200, 330, 1000, 5000], "horizons": [-10, 0, 150, 700, 9000]}
     (tmp_path / "in.json").write_text(json.dumps(inp))
     mod = tmp_path / "rt-client.mjs"; shutil.copy(root / "site" / "rt-client.js", mod)
@@ -237,26 +240,39 @@ def test_js_predictor_matches_python(static, tmp_path):
 
 
 def test_timetable_trips_get_their_own_calibration_and_no_carry_or_hold(static):
-    """A trip the feed only plays the timetable for: every stop time on the half-minute grid (Nov 4 2026: a G from
-    Church Av "stopped" on the half minute at every station and came into 4 Av-9 St minutes before its time)."""
+    """A trip the feed only plays the timetable for: consecutive stop times on the half-minute grid (Nov 4 2026: a G
+    from Church Av "stopped" on the half minute at every station and came into 4 Av-9 St minutes before its time).
+    A tracked trip that happens to land on % 30 == 0 at a single stop must NOT contaminate the timetable table."""
     assert cm.is_timetable_trip([1020.0, 1140.0, 1290.0, 1380.0])
     assert not cm.is_timetable_trip([1020.0, 1141.0, 1290.0])
     assert cm.is_timetable_trip([1020.0, 1140.0]) and not cm.is_timetable_trip([1020.0])
     assert not cm.is_timetable_trip([1024.0, 1144.0, 1294.0])
     a, _ = _arrivals(static)
     a = a.head(600).copy()
+    trip_order = {tk: idx for idx, tk in enumerate(a["trip_key"].unique())}
     rows = []
-    for i, (_, r) in enumerate(a.iterrows()):
-        if i % 2:   # tracked: to the second, 10 s late
-            rows.append({"trip_key": r["trip_key"], "route_id": r["route_id"], "stop_id": r["stop_id"], "at_stop": "x", "at_ts": r["arrival_ts"] - 500,
-                         "stops_ahead": 3, "eta_ts": r["arrival_ts"] - 10.0 + 0.5})
-        else:       # timetable: on the grid, the train 120 s ahead of it
+    n_tt = n_tr = 0
+    seen_per_trip: dict[str, int] = {}
+    for _, r in a.iterrows():
+        tk = r["trip_key"]
+        pos = seen_per_trip.get(tk, 0)
+        seen_per_trip[tk] = pos + 1
+        if trip_order[tk] % 2:   # tracked trip: to the second, 10 s late; even if stop 0 happens to be % 30 == 0!
+            eta = float(math.floor((r["arrival_ts"] - 10.0) / 30) * 30) if pos == 0 else float(r["arrival_ts"] - 10.0 + 0.5)
+            rows.append({"trip_key": tk, "route_id": r["route_id"], "stop_id": r["stop_id"], "at_stop": "x", "at_ts": eta - 500,
+                         "stops_ahead": pos + 1, "eta_ts": eta})
+            n_tr += 1
+        else:       # timetable trip: every stop on the 30 s grid, the train 120 s ahead of it
             eta = math.floor((r["arrival_ts"] + 120) / 30) * 30
-            rows.append({"trip_key": r["trip_key"], "route_id": r["route_id"], "stop_id": r["stop_id"], "at_stop": "x", "at_ts": eta - 500,
-                         "stops_ahead": 3, "eta_ts": float(eta)})
+            rows.append({"trip_key": tk, "route_id": r["route_id"], "stop_id": r["stop_id"], "at_stop": "x", "at_ts": eta - 500,
+                         "stops_ahead": pos + 1, "eta_ts": float(eta)})
+            n_tt += 1
     cal = cm.fit_eta_calibration(pd.DataFrame(rows), a)
-    assert cal["timetable"]["n"] == 300 and cal["n"] == 300
-    assert cal["timetable"]["all"][2]["bias"] < -80 and abs(cal["all"][2]["bias"] - 9.5) < 2
+    assert cal["timetable"]["n"] == n_tt and cal["n"] == n_tr
+    assert cal["timetable"]["all"][2]["bias"] < -80 and abs(cal["all"][2]["bias"] - 9.5) < 5
+    # Works identically when at_stop is absent (single-column trip_key grouping)
+    cal_no_at = cm.fit_eta_calibration(pd.DataFrame(rows).drop(columns=["at_stop"]), a)
+    assert cal_no_at["timetable"]["n"] == n_tt and cal_no_at["n"] == n_tr
     model = _model(bias=0.0, slope=1.0, intercept=200.0)
     model["eta_calibration"]["timetable"] = {"n": 50, "all": [{"n": 50, "bias": -90.0, "p10": -160.0, "p90": 20.0}] * (len(cm.HORIZON_EDGES) - 1), "by_route": {}}
     assert cm.calibration_at(model, "6", 400, timetable=True)["bias"] == -90.0 and cm.calibration_at(model, "6", 400)["bias"] == 0.0
@@ -269,4 +285,93 @@ def test_timetable_trips_get_their_own_calibration_and_no_carry_or_hold(static):
     assert all(p["source"] == "feed" for p in tt["points"])
     for p in tt["points"]:
         assert p["eta_ts"] == pytest.approx(max(now, p["feed_ts"] - 90.0)) or p["eta_ts"] >= now
-        assert p["lo_ts"] <= p["eta_ts"] - 50
+        assert p["lo_ts"] >= now and p["lo_ts"] <= p["eta_ts"] <= p["hi_ts"]
+        if p["eta_ts"] > now + 50:
+            assert p["lo_ts"] <= p["eta_ts"] - 50
+
+
+def test_fit_hold_survival_excludes_short_turn_terminals_single_polls_layups_and_censoring(static):
+    # Add a short-turn trip terminating at interior stop 633N in a copy of static
+    class _ShortTurnStatic:
+        def __init__(self, base):
+            self._base = base
+            self.trips = pd.concat([base.trips, pd.DataFrame([{"trip_id": "SHORT_6_N", "route_id": "6", "service_id": "WKD", "direction_id": 0}])], ignore_index=True)
+            self.stop_times = pd.concat([base.stop_times, pd.DataFrame([
+                {"trip_id": "SHORT_6_N", "stop_id": "635N", "stop_sequence": 1, "arrival_sec": 36000, "departure_sec": 36000},
+                {"trip_id": "SHORT_6_N", "stop_id": "633N", "stop_sequence": 2, "arrival_sec": 36240, "departure_sec": 36240},
+            ])], ignore_index=True)
+        def canonical_stop_sequence(self, r, d):
+            return self._base.canonical_stop_sequence(r, d)
+
+    st_static = _ShortTurnStatic(static)
+    dw = pd.DataFrame({
+        "trip_key": [f"t{i}" for i in range(60)],
+        "route_id": ["6"] * 60,
+        "direction": ["N"] * 60,
+        "stop_id": ["633N"] * 20 + ["632N"] * 40,     # 633N is a short-turn terminal; 632N is purely interior
+        "stopped_from_ts": 1.0, "stopped_to_ts": 2.0,
+        "dwell_sec": [400.0] * 20 + [500.0] * 20 + [4500.0] * 10 + [300.0] * 10,
+        "polls": [3] * 20 + [3] * 20 + [3] * 10 + [1] * 10,  # last 10 have polls == 1 (dropped), prev 10 > 3600s layups (dropped)
+    })
+    sv = cm.fit_hold_survival(dw, st_static)
+    # Only the 20 interior holds at 632N with polls=3 and dwell=500 survive
+    assert sv["n_holds"] == 20
+    assert all(p < 3600.0 for p in sv["p90"])
+    # Right-censored holds: 40 holds censored at 300s vs 40 ended at 300s (plus 20 ended at 1200s)
+    uncens = pd.DataFrame({"trip_key": [f"u{i}" for i in range(60)], "route_id": "6", "direction": "N", "stop_id": "632N",
+                           "dwell_sec": [300.0] * 40 + [1200.0] * 20, "polls": 3, "censored": False})
+    cens = uncens.copy()
+    cens.loc[:39, "censored"] = True
+    sv_u = cm.fit_hold_survival(uncens, static)
+    sv_c = cm.fit_hold_survival(cens, static)
+    assert sv_c["expected"][0] > sv_u["expected"][0] and sv_c["p50"][0] > sv_u["p50"][0]
+
+
+def test_stalled_train_uses_excess_stall_time_and_blend_correlation_asymmetry_segment_excess():
+    now = 1_000_000.0
+    line = _line()
+    model = _model(bias=0.0, spread=60.0, slope=1.0, intercept=0.0, resid=40.0)
+    # Give asymmetric right-skewed feed & carry intervals
+    model["eta_calibration"]["all"] = [{"n": 100, "bias": 0.0, "p10": -30.0, "p90": 90.0}] * (len(cm.HORIZON_EDGES) - 1)
+    model["lateness_carry"]["all"]["p10_off"] = [-25.0] * cm.MAX_K
+    model["lateness_carry"]["all"]["p90_off"] = [80.0] * cm.MAX_K
+    # Stalled 350s on a 200s segment -> excess = 150s (much less than holding 350s!)
+    stalled = _train("st", 2, now, lateness=0.0, eff=0.0, sched=now + 60,
+                     pos={"status": "IN_TRANSIT_TO", "since_sec": 350.0, "holding": False, "stalled": True, "expected_run_sec": 200.0})
+    held = _train("hd", 2, now, lateness=0.0, eff=0.0, sched=now + 60,
+                  pos={"status": "STOPPED_AT", "since_sec": 350.0, "holding": True, "stalled": False})
+    p_st = cm.predict_train(stalled, line, model, now)
+    p_hd = cm.predict_train(held, line, model, now)
+    assert p_st["hold_extra_sec"] == pytest.approx(cm.remaining_hold(model["hold_survival"], 150.0)["expected"])
+    assert p_st["hold_extra_sec"] < p_hd["hold_extra_sec"]
+    # Without explicit expected_run_sec, falls back to line.run_sec[next_idx - 1] = 120s -> excess = 230s
+    stalled_fb = _train("st2", 2, now, lateness=0.0, eff=0.0, sched=now + 60,
+                        pos={"status": "IN_TRANSIT_TO", "since_sec": 350.0, "holding": False, "stalled": True})
+    assert cm.predict_train(stalled_fb, line, model, now)["hold_extra_sec"] == pytest.approx(
+        cm.remaining_hold(model["hold_survival"], 350.0 - line["run_sec"][1])["expected"]
+    )
+    # Asymmetric intervals & correlated blend variance (rho=0.85 wider than rho=0.0, preserves right skew)
+    base_t = _train("a", 2, now, lateness=0.0, eff=0.0, sched=now + 60, step=100.0)
+    p_corr = cm.predict_train(base_t, line, {**model, "blend_rho": 0.85}, now)
+    p_ind = cm.predict_train(base_t, line, {**model, "blend_rho": 0.0}, now)
+    pt_c, pt_i = p_corr["points"][2], p_ind["points"][2]
+    assert pt_c["source"] == "blend"
+    assert (pt_c["hi_ts"] - pt_c["lo_ts"]) > (pt_i["hi_ts"] - pt_i["lo_ts"]) * 1.15
+    assert (pt_c["hi_ts"] - pt_c["eta_ts"]) > (pt_c["eta_ts"] - pt_c["lo_ts"]) * 1.5
+    # Tier 1 segment_excess adds cleanly across next_idx..idx and is a no-op when absent
+    p_seg = cm.predict_train(base_t, line, {**model, "segment_excess": {"by_route": {"6": {"S2>S3": 50.0, "S3>S4": 30.0}}, "by_route_band": {}}}, now)
+    assert p_seg["points"][2]["eta_ts"] > p_corr["points"][2]["eta_ts"] + 25.0
+
+
+def test_lateness_carry_trip_subsampling_huber_recenter_and_max_k_20():
+    assert cm.MAX_K == 20
+    # _robust_carry_fit: outlier immunity + intercept recentering when slope would exceed 1.5
+    rng = np.random.default_rng(7)
+    u = np.linspace(0, 300, 100)
+    # True slope 2.5 -> clamped to 1.5; intercept must re-center so median residual is 0
+    d = 2.5 * u + 20.0 + rng.normal(0, 5, size=len(u))
+    d[:5] += 2000.0  # gross outliers
+    slope, intercept, resid_std, p10_off, p90_off = cm._robust_carry_fit(u, d)
+    assert slope == pytest.approx(1.5)
+    assert abs(float(np.median(d - (slope * u + intercept)))) < 1e-6
+    assert p10_off < 0 < p90_off and resid_std >= 15.0

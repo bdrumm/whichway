@@ -201,3 +201,133 @@ def test_js_speed_from_state_transitions(static, tmp_path):
     assert seg and seg["dist_m"] > 200 and seg["sched_run_sec"] and 10 < seg["sched_speed_kmh"] < 80 and seg["covered_m"] <= seg["dist_m"]
     lr = sp["last_run"]
     assert lr and lr["run_sec"] == 150 and lr["dist_m"] and abs(lr["speed_kmh"] - lr["dist_m"] / 150 * 3.6) < 1e-6 and lr["sched_speed_kmh"]
+
+
+def test_client_export_daytime_run_sec_by_band_midnight_rollover_and_shared_platform_transfers(tmp_path):
+    """Overnight local trips with more stops must not pollute daytime canonical run_sec; run_sec_by_band covers
+    overnight trips; client_lines spans [sd, sd+1]; station_transfers keeps ALL routes on shared platforms."""
+    from datetime import date
+    import pandas as pd
+    from mta_delay_insights.realtime.client_export import export_client_schedule, station_transfers
+    from mta_delay_insights.sources.gtfs_static import StaticGTFS
+
+    # Build a minimal GTFS with express route A (daytime 90s/seg, overnight local 300s/seg with an extra trip stop)
+    # and shared platform A41N served by A, C, F plus complex-linked R29N served by R.
+    gtfs_dir = tmp_path / "gtfs"
+    gtfs_dir.mkdir()
+    pd.DataFrame([
+        {"stop_id": "A40", "stop_name": "High St", "location_type": "1", "parent_station": "", "stop_lat": "40.699", "stop_lon": "-73.990"},
+        {"stop_id": "A40N", "stop_name": "High St", "location_type": "0", "parent_station": "A40", "stop_lat": "40.699", "stop_lon": "-73.990"},
+        {"stop_id": "A41", "stop_name": "Jay St-MetroTech", "location_type": "1", "parent_station": "", "stop_lat": "40.692", "stop_lon": "-73.987"},
+        {"stop_id": "A41N", "stop_name": "Jay St-MetroTech", "location_type": "0", "parent_station": "A41", "stop_lat": "40.692", "stop_lon": "-73.987"},
+        {"stop_id": "A42", "stop_name": "Hoyt-Schermerhorn", "location_type": "1", "parent_station": "", "stop_lat": "40.688", "stop_lon": "-73.985"},
+        {"stop_id": "A42N", "stop_name": "Hoyt-Schermerhorn", "location_type": "0", "parent_station": "A42", "stop_lat": "40.688", "stop_lon": "-73.985"},
+        {"stop_id": "A43", "stop_name": "Lafayette Av", "location_type": "1", "parent_station": "", "stop_lat": "40.686", "stop_lon": "-73.974"},
+        {"stop_id": "A43N", "stop_name": "Lafayette Av", "location_type": "0", "parent_station": "A43", "stop_lat": "40.686", "stop_lon": "-73.974"},
+        {"stop_id": "R29", "stop_name": "Jay St-MetroTech", "location_type": "1", "parent_station": "", "stop_lat": "40.692", "stop_lon": "-73.986"},
+        {"stop_id": "R29N", "stop_name": "Jay St-MetroTech", "location_type": "0", "parent_station": "R29", "stop_lat": "40.692", "stop_lon": "-73.986"},
+        {"stop_id": "R28", "stop_name": "Court St", "location_type": "1", "parent_station": "", "stop_lat": "40.694", "stop_lon": "-73.992"},
+        {"stop_id": "R28N", "stop_name": "Court St", "location_type": "0", "parent_station": "R28", "stop_lat": "40.694", "stop_lon": "-73.992"},
+    ]).to_csv(gtfs_dir / "stops.txt", index=False)
+    pd.DataFrame([{"route_id": r} for r in ("A", "C", "F", "R")]).to_csv(gtfs_dir / "routes.txt", index=False)
+    pd.DataFrame([{"service_id": "WKD", "monday": "1", "tuesday": "1", "wednesday": "1", "thursday": "1", "friday": "1",
+                   "saturday": "1", "sunday": "1", "start_date": "20260101", "end_date": "20261231"}]).to_csv(gtfs_dir / "calendar.txt", index=False)
+    pd.DataFrame([{"from_stop_id": "A41", "to_stop_id": "R29", "transfer_type": "2", "min_transfer_time": "180"}]).to_csv(gtfs_dir / "transfers.txt", index=False)
+
+    trips, st_rows = [], []
+    # 5 daytime express A trips (A42N -> A41N -> A40N, 90s per hop)
+    for k in range(5):
+        tid = f"WKD_08{k:02d}00_A..N01R"
+        trips.append({"trip_id": tid, "route_id": "A", "service_id": "WKD", "direction_id": "0"})
+        base = 8 * 3600 + k * 600
+        for seq_i, sid in enumerate(["A42N", "A41N", "A40N"]):
+            t = base + seq_i * 90
+            hh, mm, ss = t // 3600, (t % 3600) // 60, t % 60
+            ts = f"{hh:02d}:{mm:02d}:{ss:02d}"
+            st_rows.append({"trip_id": tid, "stop_id": sid, "stop_sequence": str(seq_i + 1), "arrival_time": ts, "departure_time": ts})
+    # 2 overnight local A trips that take 300s between A42N->A41N and A41N->A40N (plus start earlier at A43N so they have MORE stops!)
+    for k in range(2):
+        tid = f"WKD_02{k:02d}00_A..N02R"
+        trips.append({"trip_id": tid, "route_id": "A", "service_id": "WKD", "direction_id": "0"})
+        base = 2 * 3600 + k * 1200
+        for seq_i, sid in enumerate(["A43N", "A42N", "A41N", "A40N"]):
+            t = base + seq_i * 300
+            hh, mm, ss = t // 3600, (t % 3600) // 60, t % 60
+            ts = f"{hh:02d}:{mm:02d}:{ss:02d}"
+            st_rows.append({"trip_id": tid, "stop_id": sid, "stop_sequence": str(seq_i + 1), "arrival_time": ts, "departure_time": ts})
+    # C, F, R trips so A41N is shared by A, C, F and linked to R29N
+    for r, stops_seq in [("C", ["A42N", "A41N", "A40N"]), ("F", ["A42N", "A41N", "A40N"]), ("R", ["R29N", "R28N"])]:
+        tid = f"WKD_080000_{r}..N01R"
+        trips.append({"trip_id": tid, "route_id": r, "service_id": "WKD", "direction_id": "0"})
+        for seq_i, sid in enumerate(stops_seq):
+            t = 8 * 3600 + seq_i * 100
+            ts = f"{t // 3600:02d}:{(t % 3600) // 60:02d}:{t % 60:02d}"
+            st_rows.append({"trip_id": tid, "stop_id": sid, "stop_sequence": str(seq_i + 1), "arrival_time": ts, "departure_time": ts})
+    pd.DataFrame(trips).to_csv(gtfs_dir / "trips.txt", index=False)
+    pd.DataFrame(st_rows).to_csv(gtfs_dir / "stop_times.txt", index=False)
+
+    st = StaticGTFS.load(gtfs_dir)
+    out_dir = tmp_path / "out"; out_dir.mkdir()
+    now_dt = datetime(2026, 9, 14, 12, 0, tzinfo=NY_TZ)
+    sched = export_client_schedule(st, [], [], out_dir, now_dt, extra_routes=["A", "C", "F", "R"])
+    a_line = sched["lines"]["A_N"]
+    # Daytime median is 90s (NOT overnight 300s!), while night band preserves 300s
+    assert a_line["run_sec"] == [90, 90]
+    assert a_line["run_sec_by_band"]["am_peak"] == [90, 90]
+    assert a_line["run_sec_by_band"]["night"] == [300, 300]
+    # client_lines exports BOTH sd and sd+1 (midnight rollover)
+    cl = json.loads((out_dir / "client_lines.json").read_text())["lines"]["A_N"]
+    assert len(cl) == 14  # 7 trips/day * 2 days
+    # station_transfers on shared platform A41N preserves ALL routes (A, C, F, R), never erasing F!
+    tr_a41 = sched["transfers"]["A41N"]
+    lines_at_a41 = {o["line"]: o["min_sec"] for o in tr_a41}
+    assert {"A_N", "C_N", "F_N", "R_N"} <= set(lines_at_a41)
+    assert lines_at_a41["F_N"] == 0 and lines_at_a41["A_N"] == 0 and lines_at_a41["R_N"] == 180
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_js_observe_vehicle_preserves_in_transit_across_incoming_at_and_plan_journeys_uses_model(static, tmp_path):
+    mod = tmp_path / "rt-client.mjs"; shutil.copy(ROOT / "site" / "rt-client.js", mod)
+    script = tmp_path / "test_obs.mjs"
+    script.write_text(f"""
+import {{ observeVehicle, resetTrainHistory }} from "{mod.as_uri()}";
+resetTrainHistory();
+const line = {{ stops: ["S0", "S1", "S2"], names: ["a", "b", "c"], run_sec: [120, 120] }};
+observeVehicle("k1", {{ status: "STOPPED_AT", stop_id: "S0", timestamp: 950 }}, 960, line);
+observeVehicle("k1", {{ status: "IN_TRANSIT_TO", stop_id: "S1", timestamp: 1000 }}, 1030, line);
+// Intermediate INCOMING_AT poll must NOT overwrite the IN_TRANSIT_TO departure timestamp 1000
+observeVehicle("k1", {{ status: "INCOMING_AT", stop_id: "S1", timestamp: 1120 }}, 1125, line);
+const lr = observeVehicle("k1", {{ status: "STOPPED_AT", stop_id: "S1", timestamp: 1150 }}, 1155, line);
+console.log(JSON.stringify(lr));
+""")
+    lr = json.loads(subprocess.run(["node", str(script)], capture_output=True, text=True, check=True).stdout)
+    assert lr["from_stop"] == "S0" and lr["to_stop"] == "S1"
+    assert lr["depart_ts"] == 1000 and lr["arrive_ts"] == 1150 and lr["run_sec"] == 150
+
+    # Verify planJourneys applies client_model when passed as 5th argument
+    res_raw, now, feeds, _ = _run_board(static, tmp_path, hold_sec=400)
+    sched_path = tmp_path / "client_schedule.json"
+    paths = {k: str(tmp_path / f"{k}.pb") for k in feeds}
+    model = {
+        "eta_calibration": {"horizons": [0, 120, 300, 600, 1200, 2400, 3600], "n": 100,
+                            "all": [{"n": 100, "bias": 90.0, "p10": 30.0, "p90": 180.0}] * 6, "by_route": {}},
+        "hold_survival": {"elapsed": [150, 240, 360, 600, 900, 1800], "expected": [200, 220, 250, 300, 350, 400],
+                          "p50": [150] * 6, "p90": [500] * 6, "clears_2min": [0.4] * 6, "n_holds": 100},
+    }
+    (tmp_path / "model.json").write_text(json.dumps(model))
+    pj = tmp_path / "pj.mjs"
+    pj.write_text(f"""
+import {{ parseFeed, planJourneys }} from "{mod.as_uri()}";
+import {{ readFileSync }} from "node:fs";
+const schedule = JSON.parse(readFileSync({json.dumps(str(sched_path))}, "utf8"));
+const model = JSON.parse(readFileSync({json.dumps(str(tmp_path / "model.json"))}, "utf8"));
+const feeds = {{}}; for (const [k, p] of Object.entries({json.dumps(paths)})) feeds[k] = parseFeed(new Uint8Array(readFileSync(p)));
+const raw = planJourneys(schedule, feeds, {now}, 4);
+const modPlan = planJourneys(schedule, feeds, {now}, 4, model);
+console.log(JSON.stringify({{ raw: raw.journeys[0].best, modeled: modPlan.journeys[0].best }}));
+""")
+    out = json.loads(subprocess.run(["node", str(pj)], capture_output=True, text=True, check=True).stdout)
+    assert out["raw"] and out["modeled"]
+    assert out["modeled"]["legs"][0]["ride_source"] == "client_model"
+    assert out["modeled"]["arrive_ts"] > out["raw"]["arrive_ts"] + 60
+    assert out["modeled"]["total_lo_sec"] <= out["modeled"]["total_sec"] <= out["modeled"]["total_hi_sec"]

@@ -24,10 +24,13 @@ arrivals since posting) and, approximately, on the phone (from the boards and th
 """
 from __future__ import annotations
 
+from datetime import datetime, timedelta
+
 import numpy as np
 import pandas as pd
 
-from .delay_lifecycle import station_stops, stop_lateness_bins
+from ..sources.gtfs_static import NY_TZ
+from .delay_lifecycle import km_survival, station_stops, stop_lateness_bins
 
 BIN_MIN = 5
 MARGIN_SEC = 120.0        # excess over the pre-alert baseline that reads as the delay
@@ -46,27 +49,59 @@ GAP_SPAN_MIN = 60         # the scheduled headway: the median scheduled spacing 
 MAX_GAP_SEC = 5400.0      # a longer gap is the line's service day starting or ending, not a wait
 
 
-def stop_gap_bins(matched: pd.DataFrame, bin_min: int = BIN_MIN) -> pd.DataFrame:
+def _static_sched_times(static, route: str, stop: str, ts: np.ndarray) -> np.ndarray:
+    """Sorted static scheduled arrival epochs at (route, stop) across all service dates covered by ``ts``."""
+    if static is None or len(ts) == 0:
+        return np.array([], dtype=float)
+    dates = sorted({(datetime.fromtimestamp(float(t), NY_TZ) - timedelta(hours=3)).date()
+                    for t in np.unique(np.floor(ts / 3600.0) * 3600.0)})
+    parts = []
+    for d in dates:
+        try:
+            ev = static.scheduled_stop_events(stop, d, [route])
+        except Exception:
+            continue
+        if ev is not None and not ev.empty:
+            parts.append(ev["arrival_ts"].to_numpy(dtype=float))
+    if not parts:
+        return np.array([], dtype=float)
+    return np.unique(np.concatenate(parts))
+
+
+def stop_gap_bins(matched: pd.DataFrame, bin_min: int = BIN_MIN, static=None) -> pd.DataFrame:
     """Per route, stop and bin, the worst extra wait riders there faced, as `lateness_sec` (so the trajectories take
-    either signal): each arrival's gap behind the one before less the scheduled headway (the median scheduled spacing
-    of the trips around it, so a dropped trip shows as a whole extra headway), or, at the bin's end, the wait still
-    open since the last train when that already exceeds the headway (a hold shows while it lasts, not only once the
-    train arrives). `n`: the arrivals in the bin, at least MIN_TRAINS for an open wait, which is a reading in itself."""
+    either signal): each arrival's gap behind the one before less the scheduled headway (from static GTFS when
+    supplied, so dropped/cancelled trains never inflate the baseline headway; falling back to observed matched
+    scheduled times otherwise), or, at the bin's end, the wait still open since the last train when that already
+    exceeds the headway (a hold shows while it lasts, not only once the train arrives). `n`: the arrivals in the
+    bin, at least MIN_TRAINS for an open wait, which is a reading in itself."""
     bw = bin_min * 60
     out: list[tuple] = []
-    m = matched.dropna(subset=["sched_arrival_ts"]).sort_values("arrival_ts")
+    m = matched.dropna(subset=["sched_arrival_ts"]).sort_values("arrival_ts") if static is None else matched.dropna(subset=["arrival_ts"]).sort_values("arrival_ts")
     for (route, stop), g in m.groupby([m["route_id"].astype(str), "stop_id"]):
         if len(g) < 4:
             continue
         ts = g["arrival_ts"].to_numpy(float)
-        sc = np.sort(g["sched_arrival_ts"].to_numpy(float))
-        sgap, sgap_ts = np.diff(sc), sc[1:]
+        sc_static = _static_sched_times(static, route, stop, ts)
+        sgap_s = np.diff(sc_static) if len(sc_static) >= 2 else np.array([], dtype=float)
+        sgap_s_ts = sc_static[1:] if len(sc_static) >= 2 else np.array([], dtype=float)
+        sc_obs = np.sort(g["sched_arrival_ts"].dropna().to_numpy(float)) if "sched_arrival_ts" in g.columns else np.array([], dtype=float)
+        sgap_o = np.diff(sc_obs) if len(sc_obs) >= 2 else np.array([], dtype=float)
+        sgap_o_ts = sc_obs[1:] if len(sc_obs) >= 2 else np.array([], dtype=float)
         half = GAP_SPAN_MIN * 30
 
         def headway(t: float) -> float | None:
-            v = sgap[np.searchsorted(sgap_ts, t - half):np.searchsorted(sgap_ts, t + half)]
-            v = v[(v > 0) & (v <= 1800)]
-            return float(np.median(v)) if len(v) >= 2 else None
+            if len(sgap_s):
+                v = sgap_s[np.searchsorted(sgap_s_ts, t - half):np.searchsorted(sgap_s_ts, t + half)]
+                v = v[(v > 0) & (v <= 1800)]
+                if len(v) >= 2:
+                    return float(np.median(v))
+            if len(sgap_o):
+                v = sgap_o[np.searchsorted(sgap_o_ts, t - half):np.searchsorted(sgap_o_ts, t + half)]
+                v = v[(v > 0) & (v <= 1800)]
+                if len(v) >= 2:
+                    return float(np.median(v))
+            return None
 
         j = 0
         for b in range(int(ts[0] // bw) + 1, int(ts[-1] // bw) + 1):
@@ -92,9 +127,9 @@ def stop_gap_bins(matched: pd.DataFrame, bin_min: int = BIN_MIN) -> pd.DataFrame
     return pd.DataFrame(out, columns=["route_id", "stop_id", "bin", "lateness_sec", "n"])
 
 
-def signal_bins(matched: pd.DataFrame, signal: str = SIGNAL, bin_min: int = BIN_MIN) -> pd.DataFrame:
+def signal_bins(matched: pd.DataFrame, signal: str = SIGNAL, bin_min: int = BIN_MIN, static=None) -> pd.DataFrame:
     """The bins a trajectory reads: the worst extra wait (`gap`) or the median lateness vs the timetable."""
-    return stop_gap_bins(matched, bin_min) if signal == "gap" else stop_lateness_bins(matched, bin_min)
+    return stop_gap_bins(matched, bin_min, static=static) if signal == "gap" else stop_lateness_bins(matched, bin_min)
 
 
 # ------------------------------------------------------------------ trajectories
@@ -124,9 +159,9 @@ def trajectory(bins: pd.DataFrame, start_ts: float, end_ts: float, routes: list[
 
 
 def trajectories(events: pd.DataFrame, matched: pd.DataFrame, lines: dict, reach: int = 3, bin_min: int = BIN_MIN,
-                 signal: str = SIGNAL) -> dict[str, pd.DataFrame]:
+                 signal: str = SIGNAL, static=None) -> dict[str, pd.DataFrame]:
     """One trajectory per alert the arrivals can follow, station-local where the schedule knows the station."""
-    bins = signal_bins(matched, signal, bin_min)
+    bins = signal_bins(matched, signal, bin_min, static=static)
     bins["route_id"] = bins["route_id"].astype(str)
     out: dict[str, pd.DataFrame] = {}
     for ev in events.itertuples(index=False):
@@ -186,11 +221,11 @@ def _q(s: pd.Series, p: float) -> float | None:
 
 
 def calibrate(events: pd.DataFrame, matched: pd.DataFrame, lines: dict, windows: list[tuple[float, float]],
-              reach: int = 3, min_n: int = 8, signal: str = SIGNAL) -> dict:
+              reach: int = 3, min_n: int = 8, signal: str = SIGNAL, static=None) -> dict:
     """The tables: when the feed first shows an alert's delay (which sets `start_min` and `never_min`), the peak
     and the recovery, each phase's share of alert-minutes and the chance the alert is gone 15, 30 and 60 minutes
     later, by cause, and the baseline for a new alert by what the trains showed at posting."""
-    trajs = trajectories(events, matched, lines, reach, signal=signal)
+    trajs = trajectories(events, matched, lines, reach, signal=signal, static=static)
     out: dict = {"bin_min": BIN_MIN, "margin_sec": MARGIN_SEC, "recede": RECEDE, "stale_min": STALE_BINS * BIN_MIN, "n_followed": len(trajs),
                  "signal": signal}
     if not trajs:
@@ -253,19 +288,29 @@ def calibrate(events: pd.DataFrame, matched: pd.DataFrame, lines: dict, windows:
     if not labeled:
         return out
     L = pd.concat(labeled, ignore_index=True)
-    for h in (15, 30, 60):
-        remaining = (L["end_ts"] - L["ts"]) / 60
-        gone = remaining < h
-        known = (~gone) | (~L["censored"])          # still up at the horizon, or an end the collector saw
-        L[f"gone_{h}"] = np.where(known, gone.astype(float), np.nan)
+    L["remaining_min"] = np.maximum(0.0, (L["end_ts"] - L["ts"]) / 60.0)
+    h_grid = np.array([0.0, 15.0, 30.0, 60.0])
+
+    def _km_gone_probs(g: pd.DataFrame) -> dict[int, tuple[float | None, int]]:
+        """Unbiased Kaplan-Meier P(remaining <= h) for h in (15, 30, 60), accounting for right-censoring before h."""
+        if g.empty:
+            return {h: (None, 0) for h in (15, 30, 60)}
+        rem = g["remaining_min"].to_numpy(dtype=float)
+        cens = g["censored"].fillna(False).astype(bool).to_numpy(dtype=bool)
+        s = km_survival(rem, cens, grid=h_grid)
+        res: dict[int, tuple[float | None, int]] = {}
+        for idx_h, h in enumerate((15, 30, 60), start=1):
+            # Informative count: observations either observed to end or still followed to/past h
+            n_info = int(((rem >= h) | (~cens)).sum())
+            res[h] = (float(max(0.0, min(1.0, 1.0 - s[idx_h]))) if n_info >= min_n else None, n_info)
+        return res
 
     def block(g: pd.DataFrame) -> dict:
         d = {"n_bins": int(len(g)), "n_alerts": int(g["event_id"].nunique()), "share_of_minutes": float(len(g) / len(L)),
              "median_age_min": float(g["age_min"].median())}
+        probs = _km_gone_probs(g)
         for h in (15, 30, 60):
-            v = g[f"gone_{h}"].dropna()
-            d[f"p_gone_{h}"] = float(v.mean()) if len(v) >= min_n else None
-            d[f"n_gone_{h}"] = int(len(v))
+            d[f"p_gone_{h}"], d[f"n_gone_{h}"] = probs[h]
         return d
 
     out["by_phase"] = {p: block(L[L["phase"] == p]) for p in PHASES if (L["phase"] == p).any()}
@@ -283,19 +328,22 @@ def calibrate(events: pd.DataFrame, matched: pd.DataFrame, lines: dict, windows:
                        "first_evidence_min_p50": _q(s["first_min"].clip(lower=0), 0.5),
                        "phases": {p: block(g[g["phase"] == p]) for p in PHASES if (g["phase"] == p).sum() >= min_n}}
     out["by_cause"] = by_cause
-    # a new alert: what to assume from the trains at posting
+    # a new alert: what to assume from the trains at posting (KM-corrected for censoring)
     fresh = L[L["age_min"] < start_min]
     new = {}
+    life_grid = np.arange(0.0, 361.0, 1.0)
     for key, cond in (("trains_late_at_posting", followed["under_way_at_posting"]), ("trains_normal_at_posting", ~followed["under_way_at_posting"])):
         f = followed[cond]
         if f.empty:
             continue
         ids = set(f["event_id"])
         g = fresh[fresh["event_id"].isin(ids)]
-        ended = f[~f["censored"]]
-        new[key] = {"n": int(len(f)), "share_seen_ever": float(f["seen"].mean()), "median_lifetime_min": _q(ended["duration_min"], 0.5),
-                    "p_gone_30_at_start": float(g["gone_30"].dropna().mean()) if g["gone_30"].notna().sum() >= min_n else None,
-                    "p_gone_60_at_start": float(g["gone_60"].dropna().mean()) if g["gone_60"].notna().sum() >= min_n else None}
+        s_life = km_survival(f["duration_min"].to_numpy(dtype=float), f["censored"].fillna(False).astype(bool).to_numpy(dtype=bool), grid=life_grid)
+        idx50 = np.where(s_life <= 0.5 + 1e-12)[0]
+        med_life = float(life_grid[idx50[0]]) if idx50.size else None
+        g_probs = _km_gone_probs(g)
+        new[key] = {"n": int(len(f)), "share_seen_ever": float(f["seen"].mean()), "median_lifetime_min": med_life,
+                    "p_gone_30_at_start": g_probs[30][0], "p_gone_60_at_start": g_probs[60][0]}
     out["new_alert"] = new
     return out
 

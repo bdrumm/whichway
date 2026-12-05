@@ -264,8 +264,10 @@ struct DelayModel: Decodable {
         var source = "phone"
         // the server's reading from the store, the whole trajectory since posting, when fresh: the phone's own
         // history begins when the app opened, so the server knows of a peak and a recovery the phone never saw.
+        // Only apply a published assessment that actually carries a store-backed trajectory (non-empty bins):
+        // the stateless Worker publishes empty trajectory.bins and must never overwrite the phone's local trajectory.
         // The boards are fresher than the server, so trains late near the station now stay in effect.
-        if let pub = published, now - pub.generatedAt < 20 * 60, let ph = DelayAssessment.Phase(rawValue: pub.phase ?? ""), !feedActive {
+        if let pub = published, pub.hasTrajectory, now - pub.generatedAt < 20 * 60, let ph = DelayAssessment.Phase(rawValue: pub.phase ?? ""), !feedActive {
             phase = ph
             source = "server"
             if let pk = pub.peakExcessSec { peak = max(peak, pk) }
@@ -521,6 +523,15 @@ struct LatenessSample {
 /// The server's reading of a live alert, from alerts.json (its `assessment`): the phase from the store's whole
 /// trajectory since posting, and the figures behind it.
 struct PublishedAssessment: Decodable {
+    struct Bin: Decodable {
+        var ageMin: Double?
+        var excessSec: Double?
+        var n: Int?
+        enum CodingKeys: String, CodingKey { case ageMin = "age_min", excessSec = "excess_sec", n }
+        init(ageMin: Double? = nil, excessSec: Double? = nil, n: Int? = nil) {
+            self.ageMin = ageMin; self.excessSec = excessSec; self.n = n
+        }
+    }
     var phase: String?
     var active: Bool?
     var interpretation: String?
@@ -528,11 +539,21 @@ struct PublishedAssessment: Decodable {
     var peakExcessSec: Double?
     var recoveredMin: Double?
     var seen: Bool = false
+    /// Non-empty when the server backed the assessment with an arrival-store trajectory; empty from the stateless Worker.
+    var bins: [Bin] = []
+    var hasTrajectory: Bool { !bins.isEmpty }
     /// When alerts.json was generated (set by the loader).
     var generatedAt: Double = 0
 
     enum CodingKeys: String, CodingKey { case phase, active, interpretation, trajectory }
-    enum TrajectoryKeys: String, CodingKey { case excessNowSec = "excess_now_sec", peakExcessSec = "peak_excess_sec", recoveredMin = "recovered_min", seen }
+    enum TrajectoryKeys: String, CodingKey { case excessNowSec = "excess_now_sec", peakExcessSec = "peak_excess_sec", recoveredMin = "recovered_min", seen, bins }
+
+    init(phase: String? = nil, active: Bool? = nil, interpretation: String? = nil, excessNowSec: Double? = nil,
+         peakExcessSec: Double? = nil, recoveredMin: Double? = nil, seen: Bool = false, bins: [Bin] = [], generatedAt: Double = 0) {
+        self.phase = phase; self.active = active; self.interpretation = interpretation
+        self.excessNowSec = excessNowSec; self.peakExcessSec = peakExcessSec; self.recoveredMin = recoveredMin
+        self.seen = seen; self.bins = bins; self.generatedAt = generatedAt
+    }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -544,6 +565,7 @@ struct PublishedAssessment: Decodable {
             peakExcessSec = try t.decodeIfPresent(Double.self, forKey: .peakExcessSec)
             recoveredMin = try t.decodeIfPresent(Double.self, forKey: .recoveredMin)
             seen = (try t.decodeIfPresent(Bool.self, forKey: .seen)) ?? false
+            bins = (try? t.decodeIfPresent([Bin].self, forKey: .bins)) ?? []
         }
     }
 }

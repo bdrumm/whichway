@@ -33,9 +33,12 @@ STATION_RE = re.compile(
 )
 STOP_WORDS = ("Manhattan", "Brooklyn", "Queens", "Bronx", "Staten Island", "NYPD", "FDNY", "EMS", "NYC", "MTA")
 DIRECTION_RE = [
-    ("both", r"both directions"), ("N", r"\buptown\b|\bnorthbound\b|manhattan-bound (?:\[\w+\])*|bronx-bound|queens-bound"),
+    ("both", r"both directions"),
+    ("N", r"\buptown\b|\bnorthbound\b|bronx-bound|queens-bound"),
     ("S", r"\bdowntown\b|\bsouthbound\b|brooklyn-bound"),
 ]
+# Routes that only enter Manhattan from the north/east (Bronx or Queens, never Brooklyn): "manhattan-bound" is southbound.
+_NORTH_OF_MANHATTAN_ONLY = {"1", "6", "6X", "7", "7X", "E", "W"}
 
 
 # ---------------------------------------------------------------- the events
@@ -54,11 +57,15 @@ def extract_station(header: str) -> str | None:
     return None
 
 
-def extract_direction(header: str) -> str:
+def extract_direction(header: str, routes: list[str] | None = None) -> str:
     h = (header or "").lower()
     for tag, pat in DIRECTION_RE:
         if re.search(pat, h):
             return tag
+    if "manhattan-bound" in h and routes:
+        rs = {str(r) for r in routes if r}
+        if rs and rs <= _NORTH_OF_MANHATTAN_ONLY:
+            return "S"
     return "unknown"
 
 
@@ -123,7 +130,7 @@ def live_events(alerts: pd.DataFrame, runs: list[dict] | None = None, censor_sla
             "event_id": f"{r.alert_id}|{int(r.active_start) if pd.notna(r.active_start) else 0}", "alert_id": r.alert_id,
             "start_ts": start, "end_ts": end, "duration_min": (end - start) / 60.0, "censored": censored,
             "routes": routes, "cause": r.cause_category or "unknown", "kind": str(r.alert_type or "").lower(),
-            "band": band_at(start), "station": extract_station(r.header), "direction": extract_direction(r.header),
+            "band": band_at(start), "station": extract_station(r.header), "direction": extract_direction(r.header, routes),
             "stated_end_min": (float(r.active_end) - start) / 60.0 if pd.notna(r.active_end) and float(r.active_end) > start else np.nan,
             "header": r.header,
         })
@@ -135,26 +142,36 @@ def live_events(alerts: pd.DataFrame, runs: list[dict] | None = None, censor_sla
 def km_survival(duration_min: np.ndarray, censored: np.ndarray, grid: np.ndarray = GRID,
                 entry_min: np.ndarray | None = None) -> np.ndarray:
     """Kaplan–Meier S(t) on the grid: the share of alerts still posted at t. With `entry_min` (left truncation)
-    each alert only counts in the risk set from its own entry time on, which lets t run relative to a point such
-    as the stated end rather than from creation."""
+    each alert only counts in the risk set from its own entry time on (`e <= t <= d`), which lets t run relative
+    to a point such as the stated end rather than from creation."""
     d = np.asarray(duration_min, dtype=float)
     c = np.asarray(censored, dtype=bool)
-    e = np.asarray(entry_min, dtype=float) if entry_min is not None else np.full(d.shape, -np.inf)
+    has_entry = entry_min is not None
+    e = np.asarray(entry_min, dtype=float) if has_entry else np.full(d.shape, -np.inf)
+    if d.size == 0:
+        return np.ones(len(grid))
+    # Drop invalid left-truncated records where exit precedes entry (d < e) or duration is non-finite
+    valid = np.isfinite(d) & (d >= e) & (~np.isnan(e))
+    d, c, e = d[valid], c[valid], e[valid]
     if d.size == 0:
         return np.ones(len(grid))
     times = np.unique(d[~c]) if (~c).any() else np.array([])
+    # Under left truncation, guard against a single very early entrant collapsing S(t) to 0 before the bulk enters
+    min_entry_risk = min(5, max(1, int(0.05 * len(d)))) if has_entry else 1
     s = 1.0
     out = np.ones(len(grid))
     gi = 0
     for t in times:
-        at_risk = int(np.sum((e < t) & (d >= t)))
-        events = int(np.sum((d == t) & ~c))
-        if at_risk > 0:
+        in_risk = (e <= t) & (d >= t)
+        at_risk = int(np.sum(in_risk))
+        events = int(np.sum(in_risk & (d == t) & (~c)))
+        if at_risk > 0 and events > 0:
+            if has_entry and at_risk < min_entry_risk and int(np.sum(e > t)) > at_risk:
+                continue
             s *= 1.0 - events / at_risk
         while gi < len(grid) and grid[gi] < t:
             gi += 1
         out[gi:] = s
-    # before the first entry the curve is undefined; hold it at 1
     return np.clip(out, 0.0, 1.0)
 
 
@@ -390,11 +407,19 @@ def stale_tables(rec: pd.DataFrame) -> dict:
     if m.empty:
         return out
     def summary(g: pd.DataFrame) -> dict:
-        lag = g["lag_min"].clip(lower=0)
-        ended = ~g["censored"]
-        return {"n": int(len(g)), "median_lag_min": float(lag.median()), "p75_lag_min": float(lag.quantile(0.75)),
-                "share_removed_within_15": float(((lag <= 15) & ended).mean()),
-                "share_removed_within_30": float(((lag <= 30) & ended).mean()),
+        lag = g["lag_min"].clip(lower=0).to_numpy(dtype=float)
+        cens = g["censored"].fillna(False).astype(bool).to_numpy(dtype=bool)
+        lag_grid = np.arange(0.0, max(361.0, float(np.ceil(np.max(lag))) + 1.0), 1.0)
+        s = km_survival(lag, cens, grid=lag_grid)
+
+        def km_q(p: float) -> float:
+            idx = np.where(s <= 1.0 - p + 1e-12)[0]
+            return float(lag_grid[idx[0]]) if idx.size else float(np.max(lag))
+
+        return {"n": int(len(g)), "n_ended": int((~cens).sum()),
+                "median_lag_min": km_q(0.5), "p75_lag_min": km_q(0.75),
+                "share_removed_within_15": float(1.0 - s[15]),
+                "share_removed_within_30": float(1.0 - s[30]),
                 "median_recovery_min": float(g["recovered_after_min"].median())}
     out["all"] = summary(m)
     out["by_cause"] = {c: summary(g) for c, g in m.groupby("cause") if len(g) >= 4}

@@ -123,7 +123,7 @@ def build_leg_training(store: Store, static: StaticGTFS, leg: LegSpec, alerts_df
     """One row per trip observed at both ends of the leg, with the model features."""
     cols = ["trip_key", "route_id", "depart_ts", "arrive_ts", "ride_sec", "sched_ride_sec", "excess_sec", "hour", "dow"] + FEATURES
     a = store.arrivals(leg.from_stop, now - lookback_days * 86400, now, leg.routes)
-    b = store.arrivals(leg.to_stop, now - lookback_days * 86400 - 7200, now, leg.routes)
+    b = store.arrivals(leg.to_stop, now - lookback_days * 86400, now + 7200, leg.routes)
     if a.empty or b.empty:
         return pd.DataFrame(columns=cols)
     am = match_arrivals(a, static)
@@ -296,15 +296,22 @@ def fit_leg(train: pd.DataFrame, leg: LegSpec, static: StaticGTFS, store: Store,
     if not train.empty:
         y = train["excess_sec"].values.astype(float)
         y = np.clip(y, -600, 1800)
-        X = train[FEATURES].values.astype(float)
-        Xc = np.column_stack([np.ones(len(X)), X])
-        lam = np.eye(Xc.shape[1]) * RIDGE_LAMBDA
-        lam[0, 0] = 0.0
-        beta = np.linalg.solve(Xc.T @ Xc + lam, Xc.T @ y)
-        m.intercept = float(beta[0])
-        m.coef = {k: float(b) for k, b in zip(FEATURES, beta[1:])}
+        X = np.nan_to_num(train[FEATURES].values.astype(float), nan=0.0)
+        mu = X.mean(axis=0)
+        sd = X.std(axis=0)
+        active = sd >= 1e-9
+        beta_orig = np.zeros(len(FEATURES), dtype=float)
+        y_mean = float(y.mean())
+        if active.any():
+            Z = (X[:, active] - mu[active]) / sd[active]
+            yc = y - y_mean
+            lam = np.eye(Z.shape[1]) * RIDGE_LAMBDA
+            beta_z = np.linalg.solve(Z.T @ Z + lam, Z.T @ yc)
+            beta_orig[active] = beta_z / sd[active]
+        m.intercept = float(y_mean - np.dot(beta_orig, mu))
+        m.coef = {k: float(b) for k, b in zip(FEATURES, beta_orig)}
         m.n = int(len(y))
-        resid = y - Xc @ beta
+        resid = y - (m.intercept + X @ beta_orig)
         per = [ _period(int(h), int(d)) for h, d in zip(train["hour"], train["dow"])]
         df = pd.DataFrame({"route": train["route_id"].astype(str), "period": per, "r": resid})
         for route, g in df.groupby("route"):
@@ -391,13 +398,45 @@ def _leg_candidates(leg: LegSpec, trains: list, now: float, earliest_board: floa
     return out
 
 
+def _leg_typical_stats(lm: LegModel, leg: LegSpec, hour: int) -> tuple[float, float, float, str]:
+    """Combined expected wait, p90 wait, scheduled ride, and representative route across ALL routes serving ``leg``."""
+    h_key = str(int(hour))
+    h_next = str((int(hour) + 1) % 24)
+    waits = []
+    scheds = []
+    rep_route = leg.routes[0] if leg.routes else ""
+    for r in leg.routes:
+        w = lm.wait.get(r, {}).get(h_key) or lm.wait.get(r, {}).get(h_next)
+        if w:
+            waits.append((r, float(w.get("expected", 300.0)), float(w.get("p90", 600.0))))
+        s = lm.sched_ride.get(r, {}).get(h_key) or lm.sched_ride.get(r, {}).get(h_next)
+        if s:
+            scheds.append((r, float(s)))
+    if waits:
+        # Independent combined arrivals across parallel routes: arrival rate sums across routes
+        if len(waits) == 1:
+            wait_exp, wait_p90 = waits[0][1], waits[0][2]
+        else:
+            wait_exp = 1.0 / sum(1.0 / max(w[1], 30.0) for w in waits)
+            wait_p90 = 1.0 / sum(1.0 / max(w[2], 60.0) for w in waits)
+        rep_route = waits[0][0]
+    else:
+        wait_exp, wait_p90 = 300.0, 600.0
+    if scheds:
+        sched = float(np.median([s[1] for s in scheds]))
+        rep_route = scheds[0][0]
+    else:
+        sched = 600.0
+    return wait_exp, wait_p90, sched, rep_route
+
+
 def plan_journey(spec: JourneySpec, model: JourneyModel | None, trains: list, static: StaticGTFS, now: float,
                  alerts_df: pd.DataFrame | None = None, weather_daily: pd.DataFrame | None = None,
                  events_df: pd.DataFrame | None = None, horizon_sec: float = 3600.0, max_options: int = 6, learned=None) -> dict:
     """Enumerate catchable itineraries now and estimate each one's arrival window."""
     model = model or JourneyModel(spec.id, [LegModel(l.from_stop, l.to_stop, list(l.routes)) for l in spec.legs])
     local = datetime.fromtimestamp(now, NY_TZ)
-    hour, period = local.hour, _period(local.hour, local.weekday())
+    hour = local.hour
     options = []
     first = spec.legs[0]
     for t0, dep0, arr0 in _leg_candidates(first, trains, now, now - 30, horizon_sec)[:max_options + 2]:
@@ -407,6 +446,7 @@ def plan_journey(spec: JourneySpec, model: JourneyModel | None, trains: list, st
         for li, leg in enumerate(spec.legs):
             lm = model.legs[li] if li < len(model.legs) else LegModel(leg.from_stop, leg.to_stop, list(leg.routes))
             margin = next_if_missed = None
+            rep_route = leg.routes[0] if leg.routes else ""
             if li > 0:
                 earliest = board_ts + leg.transfer_min * 60
                 cands = _leg_candidates(leg, trains, now, earliest, horizon_sec + 1800)
@@ -418,8 +458,8 @@ def plan_journey(spec: JourneySpec, model: JourneyModel | None, trains: list, st
                         next_if_missed = cands[1][1] - earliest
                     src = "feed"
                 else:
-                    w = lm.wait.get(leg.routes[0], {}).get(str(hour))
-                    wait = (w or {}).get("expected", 300.0)
+                    ear_local = datetime.fromtimestamp(earliest, NY_TZ)
+                    wait, _, _, rep_route = _leg_typical_stats(lm, leg, ear_local.hour)
                     dep, arr, src = earliest + wait, None, "typical"
                     t_cur = None
                 transfer = leg.transfer_min * 60
@@ -427,9 +467,13 @@ def plan_journey(spec: JourneySpec, model: JourneyModel | None, trains: list, st
                 dep, arr, src, wait, transfer = dep0, arr0, "feed", dep0 - now, 0.0
             if src == "feed" and arr is None:
                 src = "model"
-            route = t_cur.route_id if t_cur else leg.routes[0]
+            dep_local = datetime.fromtimestamp(dep, NY_TZ)
+            leg_hour, leg_period = dep_local.hour, _period(dep_local.hour, dep_local.weekday())
+            route = t_cur.route_id if t_cur else rep_route
             feats = features_at(dep, route, (t_cur.lateness_sec if t_cur and t_cur.started else 0.0), alerts_df, weather_daily, events_df)
-            sched = lm.sched_ride.get(route, {}).get(str(hour)) or lm.sched_ride.get(route, {}).get(str((hour + 1) % 24)) or _fallback_sched(static, leg, route, dep)
+            sched = (lm.sched_ride.get(route, {}).get(str(leg_hour))
+                     or lm.sched_ride.get(route, {}).get(str((leg_hour + 1) % 24))
+                     or _fallback_sched(static, leg, route, dep))
             excess = lm.excess(feats)
             ride_model = (sched + excess) if sched else None
             ride_feed = (arr - dep) if arr else None
@@ -437,7 +481,7 @@ def plan_journey(spec: JourneySpec, model: JourneyModel | None, trains: list, st
                 ride = 0.5 * (ride_feed + ride_model)
             else:
                 ride = ride_feed or ride_model or 600.0
-            p10, p90 = lm.spread(route, period)
+            p10, p90 = lm.spread(route, leg_period)
             learned_used = False
             if learned is not None and t_cur is not None and t_cur.started:
                 try:
@@ -471,23 +515,22 @@ def plan_journey(spec: JourneySpec, model: JourneyModel | None, trains: list, st
                              "features": feats, "learned": learned_used})
             lo_total += p10; hi_total += p90
             board_ts = dep + ride
+        opt_dep = legs_out[0]["board_ts"] if legs_out else dep0
         total = board_ts - now
         risks = [l for l in legs_out if l["connection_risk"] == "tight"]
         warnings = [l["warning"] for l in legs_out if l["warning"]]
-        options.append({"depart_ts": dep0, "arrive_ts": board_ts, "total_sec": total, "total_lo_sec": total + lo_total, "total_hi_sec": total + hi_total,
-                        "wait_sec": dep0 - now, "legs": legs_out, "routes": [l["route_id"] for l in legs_out],
+        options.append({"depart_ts": opt_dep, "arrive_ts": board_ts, "total_sec": total, "total_lo_sec": total + lo_total, "total_hi_sec": total + hi_total,
+                        "wait_sec": opt_dep - now, "legs": legs_out, "routes": [l["route_id"] for l in legs_out],
                         "tight_connection": bool(risks), "warnings": warnings,
-                        "summary": f"Leave in {max(0, (dep0 - now)) / 60:.0f} min on the {legs_out[0]['route_id']}: arrive {_hhmm(board_ts)} "
+                        "summary": f"Leave in {max(0, (opt_dep - now)) / 60:.0f} min on the {legs_out[0]['route_id']}: arrive {_hhmm(board_ts)} "
                                    f"({total / 60:.0f} min, range {(total + lo_total) / 60:.0f}-{(total + hi_total) / 60:.0f})"})
     options.sort(key=lambda o: o["arrive_ts"])
     best = options[0] if options else None
-    # Typical (schedule + history) figure for comparison.
+    # Typical (schedule + history) figure for comparison across all routes serving each leg.
     typical = 0.0
     for li, leg in enumerate(spec.legs):
-        lm = model.legs[li]
-        r = leg.routes[0]
-        w = lm.wait.get(r, {}).get(str(hour), {}).get("expected", 300.0)
-        s = lm.sched_ride.get(r, {}).get(str(hour)) or 600.0
+        lm = model.legs[li] if li < len(model.legs) else LegModel(leg.from_stop, leg.to_stop, list(leg.routes))
+        w, _, s, _ = _leg_typical_stats(lm, leg, hour)
         typical += w + s + leg.transfer_min * 60
     return {"id": spec.id, "label": spec.label, "legs": [l.as_dict() for l in spec.legs], "options": options[:max_options],
             "best": best, "typical_total_sec": typical, "model": {"fitted_at": model.fitted_at, "n_samples": model.n_samples,
@@ -568,24 +611,39 @@ def compare_alternatives(plans: list[dict], specs: list[JourneySpec]) -> list[di
 
 def leave_by(spec: JourneySpec, model: JourneyModel | None, arrive_by_ts: float, now: float, confidence: float = 0.9) -> dict:
     """Latest departure from the origin platform to arrive by ``arrive_by_ts`` with the given confidence,
-    from typical waits (p90 headway-based) and scheduled rides plus the model's residual spread."""
+    evaluating each leg's wait, schedule and excess at its estimated departure time across all routes serving the leg."""
     model = model or JourneyModel(spec.id, [LegModel(l.from_stop, l.to_stop, list(l.routes)) for l in spec.legs])
-    local = datetime.fromtimestamp(arrive_by_ts, NY_TZ)
-    hour, period = local.hour, _period(local.hour, local.weekday())
-    total_typ, total_cons, legs = 0.0, 0.0, []
-    for li, leg in enumerate(spec.legs):
-        lm = model.legs[li] if li < len(model.legs) else LegModel(leg.from_stop, leg.to_stop, list(leg.routes))
-        r = leg.routes[0]
-        w = lm.wait.get(r, {}).get(str(hour), {})
-        wait_exp, wait_p90 = w.get("expected", 300.0), w.get("p90", 600.0)
-        sched = lm.sched_ride.get(r, {}).get(str(hour)) or 600.0
-        excess = lm.excess({"peak": float(hour in PEAK_HOURS and local.weekday() < 5), "weekend": float(local.weekday() >= 5)})
-        p10, p90 = lm.spread(r, period)
-        walk = leg.transfer_min * 60
-        typ = wait_exp + walk + sched + excess
-        cons = (wait_p90 if confidence >= 0.85 else wait_exp) + walk + sched + excess + (p90 if confidence >= 0.85 else 0.5 * p90)
-        total_typ += typ; total_cons += cons
-        legs.append({"route": r, "wait_sec": wait_exp, "wait_p90_sec": wait_p90, "walk_sec": walk, "ride_sec": sched + excess, "ride_p90_extra_sec": p90})
+
+    def _eval_from(start_ts: float) -> tuple[float, float, list[dict]]:
+        total_typ, total_cons, legs = 0.0, 0.0, []
+        t_cur = start_ts
+        for li, leg in enumerate(spec.legs):
+            lm = model.legs[li] if li < len(model.legs) else LegModel(leg.from_stop, leg.to_stop, list(leg.routes))
+            local = datetime.fromtimestamp(t_cur, NY_TZ)
+            hour, period = local.hour, _period(local.hour, local.weekday())
+            wait_exp, wait_p90, sched, rep_route = _leg_typical_stats(lm, leg, hour)
+            excess = lm.excess({"peak": float(hour in PEAK_HOURS and local.weekday() < 5), "weekend": float(local.weekday() >= 5)})
+            spreads = [lm.spread(r, period) for r in leg.routes] or [lm.spread(rep_route, period)]
+            p90 = float(np.median([s[1] for s in spreads]))
+            walk = leg.transfer_min * 60
+            typ = wait_exp + walk + sched + excess
+            cons = (wait_p90 if confidence >= 0.85 else wait_exp) + walk + sched + excess + (p90 if confidence >= 0.85 else 0.5 * p90)
+            total_typ += typ; total_cons += cons
+            legs.append({"route": "/".join(leg.routes) if len(leg.routes) > 1 else rep_route, "wait_sec": wait_exp, "wait_p90_sec": wait_p90,
+                         "walk_sec": walk, "ride_sec": sched + excess, "ride_p90_extra_sec": p90, "depart_hour": hour})
+            t_cur += cons
+        return total_typ, total_cons, legs
+
+    # Fixed-point pass: evaluate first at arrive_by_ts to estimate trip duration, then re-evaluate at actual departure time
+    total_typ, total_cons, legs = _eval_from(arrive_by_ts)
+    est_dep = arrive_by_ts - total_cons
+    for _ in range(2):
+        total_typ, total_cons, legs = _eval_from(est_dep)
+        new_dep = arrive_by_ts - total_cons
+        if abs(new_dep - est_dep) < 60.0:
+            est_dep = new_dep
+            break
+        est_dep = new_dep
     leave_ts = arrive_by_ts - total_cons
     return {"arrive_by_ts": arrive_by_ts, "leave_by_ts": leave_ts, "typical_total_sec": total_typ, "conservative_total_sec": total_cons,
             "confidence": confidence, "minutes_until_leave": (leave_ts - now) / 60.0, "legs": legs,

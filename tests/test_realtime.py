@@ -103,3 +103,39 @@ def test_collector_on_poll_exposes_latest_feeds(static):
     col.on_poll = lambda c, ts: seen.append((len(c.last_feed_bytes), ts))
     col.poll_once(now); col.poll_once(now + 30)
     assert seen == [(1, now), (1, now + 30)] and col.last_poll_ts == now + 30
+
+
+def test_propagation_negative_horizon_optimistic_interval_and_daytype_headway(static):
+    from mta_delay_insights.realtime.propagation import forecast_station
+    from mta_delay_insights.realtime.status import LiveTrain
+
+    # 1) Negative horizon never lands in the >3600s bucket
+    assert horizon_bucket(-30) == "<0" and horizon_bucket(-1) == "<0" and horizon_bucket(0) == "0-300"
+    # 2) Optimistic shift shifts eta_lo and eta_hi along with model_eta
+    now = service_midnight(START).timestamp() + 8 * 3600
+    t = LiveTrain(trip_id="opt", route_id="6", direction="N", start_date=START.strftime("%Y%m%d"), feed="1234567S",
+                  stops=[("631N", now + 300)], next_stop_id="631N", next_eta_ts=now + 300,
+                  lateness_sec=0.0, position_lateness_sec=240.0, pos_status="STOPPED_AT", pos_stop_id="633N",
+                  corroboration="feed_optimistic")
+    target = {"id": "gc-n", "stop_id": "631N", "routes": ["6"], "direction": "N", "label": "GC", "station_name": "GC", "upstream": {}}
+    fc = forecast_station(target, [t], static, PropagationModel("gc-n", "631N", ["6"]), now)
+    arr = fc["arrivals"][0]
+    assert arr["model_eta_ts"] >= now + 300 + 239
+    assert arr["eta_lo_ts"] <= arr["model_eta_ts"] <= arr["eta_hi_ts"]
+    assert arr["eta_hi_ts"] >= arr["model_eta_ts"] + 60
+    # 3) Daytype-keyed sched_headway_by_hour: Sunday headway must not leak onto Monday
+    sim, store, resolved, fit_now = _setup(static)
+    m = fit_model(store, static, resolved[0], fit_now)
+    hw6 = m.sched_headway_by_hour.get("6", {})
+    assert isinstance(hw6.get("wkd"), dict) and "8" in hw6["wkd"]
+    assert isinstance(hw6.get("sun"), dict) and hw6["sun"]["8"] != hw6["wkd"]["8"] or hw6["wkd"]["8"] == 240
+    # 4) Collider-bias fix: bucketed by predicted lead time (first_pred_ts - first_seen_ts), NOT actual arrival - first_seen
+    s2 = Store(":memory:")
+    base_ts = service_midnight(START).timestamp() + 8 * 3600
+    # 10 trains whose feed predicted 200s lead time (bucket 0-300), but actually arrived 800s late (actual lead 1000s -> 600-1200!)
+    rows = [{"trip_key": f"d|t{i}", "trip_id": f"080000_6..N{i:02d}R", "route_id": "6", "start_date": START.strftime("%Y%m%d"),
+             "direction": "N", "stop_id": "631N", "arrival_ts": base_ts + i * 300 + 800, "first_seen_ts": base_ts + i * 300 - 200,
+             "first_pred_ts": base_ts + i * 300, "n_predictions": 5, "confidence": 1.0, "source": "collector"} for i in range(10)]
+    s2.insert_arrivals(pd.DataFrame(rows))
+    m2 = fit_model(s2, static, resolved[0], base_ts + 5000)
+    assert "0-300" in m2.eta_bias.get("6", {}) and "600-1200" not in m2.eta_bias.get("6", {})
