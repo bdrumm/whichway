@@ -17,6 +17,11 @@ import pandas as pd
 
 from ..analysis import phases as ph
 from ..analysis.delay_lifecycle import extract_direction, extract_station
+from ..analysis.survival_hazard import (
+    alert_covariates_from_record,
+    is_valid_hazard_payload,
+    score_logistic_hazard,
+)
 from ..sources.alerts import alert_kind, classify_cause
 from ..sources.gtfs_static import NY_TZ
 
@@ -148,7 +153,8 @@ def interpret(phase: str, age_min: float, excess_sec: float | None, peak_sec: fl
     return f"{PHASE_WORDS.get(phase, phase)} · " + " · ".join(bits)
 
 
-def assess_alert(a: dict, model: dict, now: float, feed: dict | None = None, history: dict | None = None) -> dict:
+def assess_alert(a: dict, model: dict, now: float, feed: dict | None = None, history: dict | None = None,
+                 *, concurrent_alerts: float = 0.0, weather: dict | None = None) -> dict:
     routes = [str(r) for r in (a.get("routes") or [])]
     header = a.get("header") or ""
     cause = a.get("cause_category") or classify_cause(header)
@@ -157,10 +163,28 @@ def assess_alert(a: dict, model: dict, now: float, feed: dict | None = None, his
     stated_end = a.get("active_end")
     stated_end = float(stated_end) if stated_end is not None and not (isinstance(stated_end, float) and np.isnan(stated_end)) and float(stated_end) > created else None
     step = float(model.get("grid_min", 10))
+    hazard_payload = model.get("hazard_model")
+    use_hazard = is_valid_hazard_payload(hazard_payload)
+
     if stated_end is not None:
         rel = (now - stated_end) / 60.0
         curve, start, basis = _pick(model, routes, cause, relative=True)
-        probs, expected = clear_probabilities(curve, start, step, rel)
+        if curve:
+            probs, expected = clear_probabilities(curve, start, step, rel)
+        elif use_hazard:
+            covs = alert_covariates_from_record(a, created, cause=cause, concurrent_alerts=concurrent_alerts, weather=weather)
+            sc = score_logistic_hazard(hazard_payload, covs, elapsed_sec=age * 60.0, horizons_sec=(900.0, 1800.0, 3600.0))
+            probs = {15: sc["p_clear_900s"], 30: sc["p_clear_1800s"], 60: sc["p_clear_3600s"]}
+            expected = sc["expected_remaining_sec"] / 60.0
+            basis = f"hazard ({cause})"
+        else:
+            probs, expected = clear_probabilities(curve, start, step, rel)
+    elif use_hazard:
+        covs = alert_covariates_from_record(a, created, cause=cause, concurrent_alerts=concurrent_alerts, weather=weather)
+        sc = score_logistic_hazard(hazard_payload, covs, elapsed_sec=age * 60.0, horizons_sec=(900.0, 1800.0, 3600.0))
+        probs = {15: sc["p_clear_900s"], 30: sc["p_clear_1800s"], 60: sc["p_clear_3600s"]}
+        expected = sc["expected_remaining_sec"] / 60.0
+        basis = f"hazard ({cause})"
     else:
         curve, start, basis = _pick(model, routes, cause, relative=False)
         probs, expected = clear_probabilities(curve, start, step, age)
@@ -264,7 +288,7 @@ def assess_alerts(alerts_now: pd.DataFrame | list[dict], model: dict, now: float
     unconfirmed, stale; within a phase the later trains first. `histories`: alert_id -> summarize_trajectory()."""
     now = now or time.time()
     rows = alerts_now.to_dict(orient="records") if isinstance(alerts_now, pd.DataFrame) else list(alerts_now)
-    out = []
+    eligible = []
     for a in rows:
         if alert_kind(a.get("alert_type"), a.get("header") or "") != "delay":
             continue
@@ -272,7 +296,12 @@ def assess_alerts(alerts_now: pd.DataFrame | list[dict], model: dict, now: float
             continue
         if set(str(r) for r in (a.get("routes") or [])) <= {"SI"}:
             continue
-        out.append(assess_alert(a, model, now, feed, (histories or {}).get(a.get("alert_id"))))
+        eligible.append(a)
+    conc = float(max(0, len(eligible) - 1))
+    out = [
+        assess_alert(a, model, now, feed, (histories or {}).get(a.get("alert_id")), concurrent_alerts=conc)
+        for a in eligible
+    ]
     out.sort(key=lambda x: (x["priority"], -(x["trajectory"].get("excess_now_sec") or 0), x["age_min"]))
     return out
 

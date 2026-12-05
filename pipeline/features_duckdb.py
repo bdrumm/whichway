@@ -42,6 +42,11 @@ from mta_delay_insights.models.features import (
     fit_modal_tracks,
     resolve_static,
 )
+from mta_delay_insights.models.physics import (
+    PHYSICS_FEATURES,
+    enrich_features_duckdb,
+    load_station_topology,
+)
 from mta_delay_insights.sources.gtfs_static import NY_TZ, StaticGTFS, rt_trip_stem, rt_trip_suffix
 
 from . import gtfs as gtfs_mod
@@ -257,13 +262,19 @@ def build_features_duckdb(
     _sched_cache: dict | None = None,
     _pos_cache: dict | None = None,
     use_pandas_match: bool = False,
+    physics: bool = False,
+    stations: str | Path | pd.DataFrame | None = None,
+    dwells_df: pd.DataFrame | None = None,
+    merge_junctions: pd.DataFrame | None = None,
 ) -> pd.DataFrame:
     """Compute the complete arrival-model feature table in DuckDB 2.0 across all CPU cores.
 
     Produces identical feature definitions to :func:`mta_delay_insights.models.features.build_training_rows`
-    (with dense ``k=1..25`` support and ~20-50x higher throughput on multi-core hardware).
+    (with dense ``k=1..25`` support and ~20-50x higher throughput on multi-core hardware). When
+    ``physics=True``, appends all 27 :data:`PHYSICS_FEATURES` via :func:`enrich_features_duckdb`.
     """
-    empty = pd.DataFrame(columns=KEY_COLUMNS + FEATURES)
+    empty_cols = KEY_COLUMNS + FEATURES + (PHYSICS_FEATURES if physics else [])
+    empty = pd.DataFrame(columns=empty_cols)
     if arrivals is None or arrivals.empty:
         return empty
     k_list = sorted(set(int(k) for k in k_set if int(k) >= 1))
@@ -678,7 +689,14 @@ def build_features_duckdb(
         rows[c] = np.nan
     rows["route_code"] = rows["route_id"].map(lambda r: ROUTE_CODE.get(str(r), len(ROUTES)))
     rows["direction_code"] = rows["direction"].map({"N": 0, "S": 1}).fillna(2).astype(int)
-    return rows[KEY_COLUMNS + FEATURES].reset_index(drop=True)
+    out = rows[KEY_COLUMNS + FEATURES].reset_index(drop=True)
+    if physics:
+        out = enrich_features_duckdb(
+            out, a, stations=stations, dwells_df=dwells_df,
+            weather_hourly=weather_hourly, merge_junctions=merge_junctions,
+            static=static, threads=threads, con=None if own_con else con,
+        )
+    return out
 
 
 # ----------------------------------------------------------------------------- Lake Partitioned Builder
@@ -725,6 +743,9 @@ def build_lake_features_duckdb(
     threads: int | None = None,
     overwrite: bool = False,
     modal_tracks: dict | None = None,
+    physics: bool = False,
+    stations: str | Path | pd.DataFrame | None = None,
+    merge_junctions: pd.DataFrame | None = None,
 ) -> list[dict]:
     """Build float32 partitioned feature Parquet files ``out_dir/day=YYYY-MM-DD/rows.parquet`` via DuckDB 2.0."""
     lake_root = Path(lake_root)
@@ -733,6 +754,11 @@ def build_lake_features_duckdb(
     n_thr = int(threads or os.cpu_count() or 1)
     con = duckdb.connect(":memory:")
     con.execute(f"SET threads = {max(1, n_thr)}")
+    st_tbl = load_station_topology(stations if stations is not None else lake_root) if physics else None
+    lake_obj = None
+    if physics:
+        from mta_delay_insights.lake import Lake
+        lake_obj = Lake(lake_root)
 
     # Pre-index eta_samples by local day for fast per-day slicing
     eta_by_day: dict[date, pd.DataFrame] = {}
@@ -782,11 +808,22 @@ def build_lake_features_duckdb(
                 modal_tracks=modal_tracks, con=con, _sched_cache=sched_cache, _pos_cache=pos_cache,
             )
             rows = rows[(rows["t"] >= lo) & (rows["t"] < hi)].copy()
+            if physics and len(rows):
+                dwells_day = lake_obj.dwells(d - timedelta(days=1), d) if lake_obj is not None else None
+                arr_clean = _filter_phantoms_df(arr) if filter_phantoms else arr
+                rows = enrich_features_duckdb(
+                    rows, arr_clean, stations=st_tbl, dwells_df=dwells_day,
+                    merge_junctions=merge_junctions, static=static_for_day, con=con,
+                )
+            elif physics:
+                for c in PHYSICS_FEATURES:
+                    rows[c] = np.array([], dtype=np.float32)
             n_full = int(len(rows))
             if sample < 1.0 and len(rows):
                 h = pd.util.hash_pandas_object(rows["trip_key"], index=False).values % 10_000
                 rows = rows[h < int(sample * 10_000)].copy()
-            for c in FLOAT32_COLS:
+            f32_cols = FLOAT32_COLS + (PHYSICS_FEATURES if physics else [])
+            for c in f32_cols:
                 if c in rows.columns:
                     rows[c] = rows[c].astype(np.float32)
             rows["day"] = d.isoformat()
@@ -841,6 +878,8 @@ def main(argv=None) -> int:
     ap.add_argument("--sample", type=float, default=1.0)
     ap.add_argument("--threads", type=int, default=None)
     ap.add_argument("--collector", action="store_true", help="prefer collector (mac/action) arrivals over archive")
+    ap.add_argument("--physics", action="store_true", help="append all 27 NYC subway physics & topology features")
+    ap.add_argument("--stations", default=None, help="optional path to stations.csv.gz (default: <lake>/context/stations.csv.gz)")
     ap.add_argument("--no-phantom-filter", action="store_true")
     ap.add_argument("--overwrite", action="store_true")
     args = ap.parse_args(argv)
@@ -870,6 +909,7 @@ def main(argv=None) -> int:
         k_set=tuple(range(1, args.max_k + 1)), sample=args.sample,
         filter_phantoms=not args.no_phantom_filter, prefer_archive=not args.collector,
         threads=args.threads, overwrite=args.overwrite,
+        physics=args.physics, stations=args.stations,
     )
     total_rows = sum(m.get("rows", 0) for m in manifest)
     log.info("built %d days, %d total feature rows in %s", len(manifest), total_rows, args.out)
