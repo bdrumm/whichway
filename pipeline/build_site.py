@@ -1,13 +1,21 @@
 """Run the analyses and assemble the static site (HTML/JS + JSON data) for GitHub Pages.
 
     python -m pipeline.build_site --data-dir data-branch --out _site
+    python -m pipeline.build_site --data-dir mirror --gtfs data/gtfs/<version>.zip --out _site --skip-learned --jobs 4 --api-base https://...
     python -m pipeline.build_site --synthetic --out _site      # offline preview with injected causes
+    python -m pipeline.build_site --refresh-learned-index --out _site   # after a model bundle installed its card
+
+The data directory is the branch layout (``arrivals/``, ``arrivals_all/``, ``alerts/``, ``context/``, ``runs.json``);
+a mirror of the R2 bucket (``pipeline/mirror.py``, marked by its ``mirror_manifest.json``) reads the same way, with
+the analyses' coverage taken from the engine's row counts and poll log instead of the collect runs.
 """
 from __future__ import annotations
 
 import argparse
 import json
 import logging
+import multiprocessing
+import os
 import shutil
 import sys
 import tempfile
@@ -67,45 +75,81 @@ def coverage_from_runs(runs: list[dict]) -> list[tuple[float, float]]:
     return out
 
 
+def _analyze_target(store: Store, static: StaticGTFS, t: dict, targets: dict, ridership: pd.DataFrame | None,
+                    incidents: pd.DataFrame | None, weather_daily: pd.DataFrame | None, now: datetime,
+                    coverage: list[tuple[float, float]] | None) -> tuple[dict, dict]:
+    """One target's (index entry, report); a failure becomes an ``insufficient_data`` entry, never an exception."""
+    entry = {"id": t["id"], "label": t.get("label", t["station"]), "station": t["station"],
+             "direction": t["direction"], "routes": t["routes"], "status": "ok"}
+    try:
+        req0 = AnalysisRequest(station=t["station"], direction=t["direction"], routes=list(t["routes"]))
+        from mta_delay_insights.analysis.engine import resolve_target
+        target = resolve_target(static, req0)
+        arr = store.arrivals(target["stop_id"], None, now.timestamp(), target["routes"])
+        if arr.empty:
+            raise ValueError("no arrivals collected yet for this platform")
+        ws, we, bs, be, cov = _windows(arr, now)
+        rp = None
+        if ridership is not None and not ridership.empty and "target_id" in ridership:
+            rp = ridership[ridership["target_id"] == t["id"]]
+            rp = rp if not rp.empty else None
+        req = AnalysisRequest(station=t["station"], direction=t["direction"], routes=list(t["routes"]),
+                              window_start=ws, window_end=we, baseline_start=bs, baseline_end=be,
+                              route_share_of_entries=targets.get("route_share_of_entries", 0.5))
+        report = analyze_station(store, static, req, ridership_profile=rp, incidents=incidents, weather_daily=weather_daily,
+                                 coverage_intervals=coverage)
+        d = report.to_dict()
+        d.update({"id": t["id"], "label": entry["label"], "coverage_windows": cov, "status": "ok",
+                  "arrival_count": int(len(arr)), "first_arrival": datetime.fromtimestamp(float(arr["arrival_ts"].min()), NY_TZ).isoformat(),
+                  "last_arrival": datetime.fromtimestamp(float(arr["arrival_ts"].max()), NY_TZ).isoformat()})
+        entry.update({"severity": d["severity"], "verdict": d["verdict"], "focus_hours": d["focus_hours"],
+                      "top_cause": d["ranked_causes"][0] if d["ranked_causes"] else None,
+                      "top_location": d["ranked_locations"][0] if d["ranked_locations"] else None,
+                      "coverage": d["coverage"], "coverage_windows": cov, "arrival_count": int(len(arr)),
+                      "impact": d["impact"], "stop_id": target["stop_id"], "station_name": target["station_name"]})
+        return entry, d
+    except Exception as exc:
+        logging.warning("target %s: %s", t["id"], exc)
+        entry.update({"status": "insufficient_data", "message": str(exc)[:300]})
+        return entry, {"id": t["id"], "label": entry["label"], "status": "insufficient_data", "message": str(exc)[:300]}
+
+
+# ---- parallel analyses: each worker opens a snapshot of the store read-only and loads the schedule itself ---- #
+_WORKER: dict = {}
+
+
+def _worker_init(db_path: str, gtfs_path: str) -> None:
+    logging.basicConfig(level=logging.WARNING, format="%(asctime)s %(levelname)s [worker %(process)d] %(message)s", stream=sys.stderr)
+    _WORKER["store"] = Store(db_path, read_only=True)
+    _WORKER["static"] = StaticGTFS.load(gtfs_path)
+
+
+def _analyze_task(payload: tuple) -> tuple[dict, dict]:
+    t, targets, ridership, incidents, weather_daily, now, coverage = payload
+    return _analyze_target(_WORKER["store"], _WORKER["static"], t, targets, ridership, incidents, weather_daily, now, coverage)
+
+
+def _fit_task(payload: tuple) -> tuple:
+    t, targets, now = payload
+    return _fit_one(_WORKER["store"], _WORKER["static"], t, targets, now)
+
+
+def _pool(jobs: int, snapshot: tuple[str, str]):
+    """``spawn`` everywhere: no forked SQLite handles or BLAS threads, the same behaviour on the Mac and in CI."""
+    return multiprocessing.get_context("spawn").Pool(jobs, initializer=_worker_init, initargs=tuple(snapshot))
+
+
 def analyze_targets(store: Store, static: StaticGTFS, targets: dict, ridership: pd.DataFrame | None,
                     incidents: pd.DataFrame | None, weather_daily: pd.DataFrame | None, now: datetime,
-                    coverage: list[tuple[float, float]] | None = None) -> list[dict]:
-    reports = []
-    for t in targets["targets"]:
-        entry = {"id": t["id"], "label": t.get("label", t["station"]), "station": t["station"],
-                 "direction": t["direction"], "routes": t["routes"], "status": "ok"}
-        try:
-            req0 = AnalysisRequest(station=t["station"], direction=t["direction"], routes=list(t["routes"]))
-            from mta_delay_insights.analysis.engine import resolve_target
-            target = resolve_target(static, req0)
-            arr = store.arrivals(target["stop_id"], None, now.timestamp(), target["routes"])
-            if arr.empty:
-                raise ValueError("no arrivals collected yet for this platform")
-            ws, we, bs, be, cov = _windows(arr, now)
-            rp = None
-            if ridership is not None and not ridership.empty and "target_id" in ridership:
-                rp = ridership[ridership["target_id"] == t["id"]]
-                rp = rp if not rp.empty else None
-            req = AnalysisRequest(station=t["station"], direction=t["direction"], routes=list(t["routes"]),
-                                  window_start=ws, window_end=we, baseline_start=bs, baseline_end=be,
-                                  route_share_of_entries=targets.get("route_share_of_entries", 0.5))
-            report = analyze_station(store, static, req, ridership_profile=rp, incidents=incidents, weather_daily=weather_daily,
-                                     coverage_intervals=coverage)
-            d = report.to_dict()
-            d.update({"id": t["id"], "label": entry["label"], "coverage_windows": cov, "status": "ok",
-                      "arrival_count": int(len(arr)), "first_arrival": datetime.fromtimestamp(float(arr["arrival_ts"].min()), NY_TZ).isoformat(),
-                      "last_arrival": datetime.fromtimestamp(float(arr["arrival_ts"].max()), NY_TZ).isoformat()})
-            entry.update({"severity": d["severity"], "verdict": d["verdict"], "focus_hours": d["focus_hours"],
-                          "top_cause": d["ranked_causes"][0] if d["ranked_causes"] else None,
-                          "top_location": d["ranked_locations"][0] if d["ranked_locations"] else None,
-                          "coverage": d["coverage"], "coverage_windows": cov, "arrival_count": int(len(arr)),
-                          "impact": d["impact"], "stop_id": target["stop_id"], "station_name": target["station_name"]})
-            reports.append((entry, d))
-        except Exception as exc:
-            logging.warning("target %s: %s", t["id"], exc)
-            entry.update({"status": "insufficient_data", "message": str(exc)[:300]})
-            reports.append((entry, {"id": t["id"], "label": entry["label"], "status": "insufficient_data", "message": str(exc)[:300]}))
-    return reports
+                    coverage: list[tuple[float, float]] | None = None, jobs: int = 1, snapshot: tuple[str, str] | None = None) -> list[dict]:
+    """``jobs`` > 1 with ``snapshot`` = (store file, GTFS path) runs the targets in worker processes; the result is
+    the serial one (the bootstraps are seeded), in the targets' order."""
+    ts = targets["targets"]
+    if jobs > 1 and snapshot and len(ts) > 1:
+        payloads = [(t, targets, ridership, incidents, weather_daily, now, coverage) for t in ts]
+        with _pool(min(jobs, len(ts)), snapshot) as pool:
+            return pool.map(_analyze_task, payloads, chunksize=1)
+    return [_analyze_target(store, static, t, targets, ridership, incidents, weather_daily, now, coverage) for t in ts]
 
 
 def current_alerts(alerts: pd.DataFrame, now_ts: float, lookback_h: float = 24) -> list[dict]:
@@ -167,17 +211,34 @@ def _n(v):
         return None
 
 
-def fit_models(store: Store, static: StaticGTFS, targets: dict, now: datetime) -> tuple[dict, list[dict]]:
-    """Fit the look-back propagation model per target; returns ({id: model}, resolved targets)."""
+def _fit_one(store: Store, static: StaticGTFS, t: dict, targets: dict, now: datetime) -> tuple[str, object | None, dict | None]:
+    """(target id, propagation model or None, resolved target or None): resolution and the fit fail separately."""
+    r = None
+    try:
+        rr = lib.resolve_target(static, {**t, "upstream_stops": targets.get("upstream_stops", 6)})
+        r = {**t, **{k: rr[k] for k in ("station_id", "station_name", "stop_id", "routes")}, "upstream": rr["upstream"], "terminals": rr["terminals"]}
+        return t["id"], fit_model(store, static, r, now.timestamp()), r
+    except Exception as exc:
+        logging.warning("model fit %s failed: %s", t.get("id"), exc)
+        return t.get("id"), None, r
+
+
+def fit_models(store: Store, static: StaticGTFS, targets: dict, now: datetime, jobs: int = 1,
+               snapshot: tuple[str, str] | None = None) -> tuple[dict, list[dict]]:
+    """Fit the look-back propagation model per target; returns ({id: model}, resolved targets). ``jobs``/``snapshot``
+    as in ``analyze_targets``."""
+    ts = targets["targets"]
+    if jobs > 1 and snapshot and len(ts) > 1:
+        with _pool(min(jobs, len(ts)), snapshot) as pool:
+            results = pool.map(_fit_task, [(t, targets, now) for t in ts], chunksize=1)
+    else:
+        results = [_fit_one(store, static, t, targets, now) for t in ts]
     models, resolved = {}, []
-    for t in targets["targets"]:
-        try:
-            rr = lib.resolve_target(static, {**t, "upstream_stops": targets.get("upstream_stops", 6)})
-            r = {**t, **{k: rr[k] for k in ("station_id", "station_name", "stop_id", "routes")}, "upstream": rr["upstream"], "terminals": rr["terminals"]}
+    for tid, m, r in results:
+        if r is not None:
             resolved.append(r)
-            models[t["id"]] = fit_model(store, static, r, now.timestamp())
-        except Exception as exc:
-            logging.warning("model fit %s failed: %s", t.get("id"), exc)
+        if m is not None:
+            models[tid] = m
     return models, resolved
 
 
@@ -220,7 +281,45 @@ def _cap_arrivals(arr: pd.DataFrame, cap: int, seed: int = 1) -> pd.DataFrame:
     share = cap / len(arr)
     keep = set(rng.choice(keys, size=int(len(keys) * share), replace=False))
     return arr[arr["trip_key"].isin(keep)]
-from mta_delay_insights.realtime.client_export import LINE_VIEW_ROUTES  # noqa: E402
+from mta_delay_insights.realtime.client_export import LINE_VIEW_ROUTES, api_endpoints  # noqa: E402
+
+LEARNED_INDEX_KEYS = ("status", "n_train", "n_test", "trained_at", "n_rows")
+
+
+def learned_index(card: dict | None) -> dict:
+    """What index.json says about the arrival model, from its card (the build's own, or the one a bundle installed)."""
+    card = card or {}
+    ev = card.get("evaluation") or {}
+    return {k: card.get(k) for k in LEARNED_INDEX_KEYS} | {"mae_model": ev.get("mae_model"), "mae_schedule": ev.get("mae_schedule"),
+                                                           "mae_feed": ev.get("mae_feed"), "coverage": ev.get("coverage_p10_p90")}
+
+
+def refresh_learned_index(out_data: Path) -> dict:
+    """Rewrite index.json's ``learned_model`` from ``models/arrival.card.json`` as it is on disk: what the workflow runs
+    after ``pipeline.bundle install`` has put the Mac's card over the build's (``--skip-learned`` leaves a stub)."""
+    out_data = Path(out_data)
+    idx_path, card_path = out_data / "index.json", out_data / "models" / "arrival.card.json"
+    idx = json.loads(idx_path.read_text())
+    idx["learned_model"] = learned_index(json.loads(card_path.read_text()) if card_path.exists() else None)
+    idx_path.write_text(json.dumps(idx, default=str))
+    return idx["learned_model"]
+
+
+def gtfs_selection(gtfs_path: str | Path | None) -> dict | None:
+    """The selector's record for the schedule in use (``pipeline/gtfs.py`` writes status.json beside its versions)."""
+    if not gtfs_path:
+        return None
+    try:
+        p = Path(gtfs_path).resolve()
+        st = p.parent / "status.json"
+        if not st.exists():
+            return None
+        sel = json.loads(st.read_text())
+        if Path(sel.get("path", "")).resolve() != p:
+            return None
+        return {k: sel.get(k) for k in ("version", "start", "end", "source", "service_date", "warning", "fetched")}
+    except Exception:
+        return None
 
 
 def build_line_views(store: Store, static: StaticGTFS, context: dict, live: dict | None, out_data: Path, now: datetime) -> list[dict]:
@@ -300,14 +399,24 @@ def live_snapshot(static: StaticGTFS, resolved: list[dict], models: dict, alerts
 
 def build(data_dir: Path, site_src: Path, out: Path, static: StaticGTFS, targets: dict, store: Store,
           alerts: pd.DataFrame, context: dict[str, pd.DataFrame | None], runs: list[dict], now: datetime,
-          mode: str, feed_bytes: dict[str, bytes] | None = None) -> dict:
+          mode: str, feed_bytes: dict[str, bytes] | None = None, skip_learned: bool = False, jobs: int = 1,
+          gtfs_path: str | Path | None = None, api_base: str | None = None) -> dict:
+    """``skip_learned``: no arrival-model training (a stub card; the Mac's bundle installs the real one). ``jobs`` > 1
+    with ``gtfs_path``: the station analyses and model fits run in worker processes over a snapshot of the store.
+    ``api_base``: the engine's origin, published as ``api_base``/``live_url``/... ``context["_coverage"]``, when
+    set, is the polling coverage the analyses scale by (a mirror's); else it comes from the collect runs."""
     out_data = out / "data"
     if out.exists():
         shutil.rmtree(out)
     shutil.copytree(site_src, out)
     (out_data / "reports").mkdir(parents=True, exist_ok=True)
     (out_data / "models").mkdir(parents=True, exist_ok=True)
-    models, resolved = fit_models(store, static, targets, now)
+    snapshot, snap_dir = None, None
+    if jobs > 1 and gtfs_path and len(targets["targets"]) > 1:
+        snap_dir = tempfile.mkdtemp(prefix="site_store_")
+        snapshot = (str(Path(snap_dir) / "store.sqlite"), str(gtfs_path))
+        store.snapshot(snapshot[0])
+    models, resolved = fit_models(store, static, targets, now, jobs=jobs, snapshot=snapshot)
     for tid, m in models.items():
         (out_data / "models" / f"{tid}.json").write_text(json.dumps(m.to_dict(), default=str))
     try:
@@ -319,12 +428,18 @@ def build(data_dir: Path, site_src: Path, out: Path, static: StaticGTFS, targets
     specs, jmodels = fit_journeys(store, static, targets, alerts, context, now, data_dir if mode == "live" else None)
     for jid, m in jmodels.items():
         (out_data / "models" / f"journey_{jid}.json").write_text(json.dumps(m.to_dict(), default=str))
-    try:
-        learned = train_learned(store, static, alerts, context, context.get("_network_arrivals"), context.get("_eta_samples"), out_data / "models")
-    except Exception as exc:
-        logging.warning("learned model failed: %s", exc)
+    if skip_learned:
         learned = ArrivalModel()
-        (out_data / "models" / "arrival.card.json").write_text(json.dumps({"status": "error", "error": str(exc)[:300]}))
+        (out_data / "models" / "arrival.card.json").write_text(json.dumps(
+            {"status": "skipped", "generated_at": now.isoformat(),
+             "note": "the arrival model is trained on the Mac and its card installed from the model bundle (pipeline/bundle.py)"}))
+    else:
+        try:
+            learned = train_learned(store, static, alerts, context, context.get("_network_arrivals"), context.get("_eta_samples"), out_data / "models")
+        except Exception as exc:
+            logging.warning("learned model failed: %s", exc)
+            learned = ArrivalModel()
+            (out_data / "models" / "arrival.card.json").write_text(json.dumps({"status": "error", "error": str(exc)[:300]}))
     hz = context.get("_holds")
     if hz is not None and not hz.empty:
         # the snapshot's "holds in the last hour" reads the store; the build's store has no dwells of its own
@@ -352,7 +467,8 @@ def build(data_dir: Path, site_src: Path, out: Path, static: StaticGTFS, targets
             for k, data in feed_bytes.items():
                 (out_data / "feeds" / f"{k}.pb").write_bytes(data)
             feed_urls, demo_now, feeds_all = {k: f"feeds/{k}.pb" for k in feed_bytes}, now.timestamp(), sorted(feed_bytes)
-        export_client_schedule(static, resolved, specs, out_data, now, feeds_all, feed_urls=feed_urls, demo_now=demo_now, extra_routes=LINE_VIEW_ROUTES)
+        export_client_schedule(static, resolved, specs, out_data, now, feeds_all, feed_urls=feed_urls, demo_now=demo_now, extra_routes=LINE_VIEW_ROUTES,
+                               api_base=api_base)
         from mta_delay_insights.realtime.client_export import export_client_geometry
         cs_keys = list(json.loads((out_data / "client_schedule.json").read_text()).get("lines", {}).keys())
         export_client_geometry(static, cs_keys, out_data, now)
@@ -364,7 +480,7 @@ def build(data_dir: Path, site_src: Path, out: Path, static: StaticGTFS, targets
             arr_min = store.arrivals()["arrival_ts"].min() if not store.arrivals().empty else now.timestamp()
             r_start = max(float(arr_min), now.timestamp() - ROUTE_WINDOW_DAYS * 86400)
             routes_out = analyze_routes(store, static, specs, r_start, now.timestamp(),
-                                        coverage=coverage_from_runs(runs) if mode == "live" else None)
+                                        coverage=(context.get("_coverage") if context.get("_coverage") is not None else coverage_from_runs(runs)) if mode == "live" else None)
         except Exception as exc:
             logging.warning("route analysis failed: %s", exc)
             routes_out = {"routes": [], "transfers": [], "error": str(exc)[:200]}
@@ -411,7 +527,7 @@ def build(data_dir: Path, site_src: Path, out: Path, static: StaticGTFS, targets
     (out_data / "dwell.json").write_text(json.dumps(dw, default=str))
     try:
         from mta_delay_insights.analysis.holds import hold_summary
-        hs = hold_summary(context.get("_holds"), alerts, static)
+        hs = hold_summary(context.get("_holds"), alerts, static, top_stops=None)     # every stop: the app's hold risk reads its own platform
     except Exception as exc:
         logging.warning("hold analysis failed: %s", exc); hs = {"n": 0, "error": str(exc)[:200]}
     (out_data / "holds.json").write_text(json.dumps(hs, default=str))
@@ -432,15 +548,21 @@ def build(data_dir: Path, site_src: Path, out: Path, static: StaticGTFS, targets
     (out_data / "train_runs.json").write_text(json.dumps(trr, default=str))
     if live is not None:
         (out_data / "live.json").write_text(json.dumps(live, default=str))
-    coverage = coverage_from_runs(runs) if mode == "live" else []
-    for day in (context.get("_backfill_manifest") or {}).get("days", []):
-        try:
-            d0 = datetime.fromisoformat(day).replace(tzinfo=NY_TZ)
-            coverage.append((d0.timestamp(), d0.timestamp() + 86400))
-        except ValueError:
-            continue
+    coverage = context.get("_coverage")
+    if coverage is None:
+        coverage = coverage_from_runs(runs) if mode == "live" else []
+        for day in (context.get("_backfill_manifest") or {}).get("days", []):
+            try:
+                d0 = datetime.fromisoformat(day).replace(tzinfo=NY_TZ)
+                coverage.append((d0.timestamp(), d0.timestamp() + 86400))
+            except ValueError:
+                continue
+    if snapshot:
+        store.snapshot(snapshot[0])      # the dwells inserted above are part of what the analyses read
     reports = analyze_targets(store, static, targets, context.get("ridership_profile"), context.get("trains_delayed"),
-                              context.get("weather_daily"), now, coverage)
+                              context.get("weather_daily"), now, coverage, jobs=jobs, snapshot=snapshot)
+    if snap_dir:
+        shutil.rmtree(snap_dir, ignore_errors=True)
     for entry, d in reports:
         (out_data / "reports" / f"{entry['id']}.json").write_text(json.dumps(d, default=str))
     try:
@@ -495,18 +617,38 @@ def build(data_dir: Path, site_src: Path, out: Path, static: StaticGTFS, targets
                 "segment_runs": int(len(context.get("_segment_runs"))) if context.get("_segment_runs") is not None else 0,
                 "alerts_archive_rows": int(len(context.get("alerts_archive"))) if context.get("alerts_archive") is not None else 0,
                 "events_rows": int(len(context.get("events"))) if context.get("events") is not None else 0,
-                "backfill_days": (context.get("_backfill_manifest") or {}).get("n_days", 0)}
+                "backfill_days": (context.get("_backfill_manifest") or {}).get("n_days", 0),
+                "coverage_intervals": len(coverage or []), "coverage_source": (context.get("_backfill_manifest") or {}).get("source", "runs")}
+    gtfs_info = static.summary()
+    try:
+        sd = (now - timedelta(hours=3)).date()
+        gtfs_info["service_date"] = sd.isoformat()
+        gtfs_info["covers_service_date"] = static.covers(sd)
+        if not gtfs_info["covers_service_date"]:
+            logging.warning("the static GTFS has no service on %s: the timetable extract will be empty", sd)
+    except Exception as exc:
+        logging.warning("gtfs coverage check failed: %s", exc)
+    sel = gtfs_selection(gtfs_path)
+    if sel:
+        gtfs_info["selection"] = sel
+    if (data_dir / "stations.json").exists():        # the nightly all-stations catalog, when the mirror has it
+        try:
+            shutil.copyfile(data_dir / "stations.json", out_data / "stations.json")
+        except Exception as exc:
+            logging.warning("stations.json not copied: %s", exc)
     status = {"generated_at": now.isoformat(), "mode": mode, "version": __version__,
               "arrivals_total": int(len(arr_all)), "arrivals_per_day": per_day,
               "days_with_data": len(per_day), "runs": runs[-60:],
               "context": {k: (int(len(v)) if v is not None and hasattr(v, "__len__") else 0) for k, v in context.items() if not k.startswith("_")},
-              "datasets": datasets, "gtfs": static.summary()}
+              "datasets": datasets, "gtfs": gtfs_info, "learned_skipped": bool(skip_learned), "jobs": int(jobs)}
     (out_data / "status.json").write_text(json.dumps(status, default=str))
+    try:
+        card_on_disk = json.loads((out_data / "models" / "arrival.card.json").read_text())
+    except Exception:
+        card_on_disk = learned.card
     index = {"generated_at": now.isoformat(), "mode": mode, "targets": [e for e, _ in reports], "live": live is not None,
              "lines_view": lines_index, "eta_trust_n": trust.get("n", 0),
-             "learned_model": {k: learned.card.get(k) for k in ("status", "n_train", "n_test", "trained_at", "n_rows")} | (
-                 {"mae_model": (learned.card.get("evaluation") or {}).get("mae_model"), "mae_schedule": (learned.card.get("evaluation") or {}).get("mae_schedule"),
-                  "mae_feed": (learned.card.get("evaluation") or {}).get("mae_feed"), "coverage": (learned.card.get("evaluation") or {}).get("coverage_p10_p90")}),
+             "learned_model": learned_index(card_on_disk),
              "models": {tid: {"n_arrivals": m.n_arrivals, "n_days": m.n_days} for tid, m in models.items()},
              "journeys": [{"id": sp.id, "label": sp.label, "legs": [l.as_dict() for l in sp.legs],
                            "n_samples": jmodels[sp.id].n_samples if sp.id in jmodels else 0} for sp in specs],
@@ -518,6 +660,7 @@ def build(data_dir: Path, site_src: Path, out: Path, static: StaticGTFS, targets
              "sources": as_records(), "lines_available": sorted(lines.get("lines", {}).keys()),
              "alerts_active": sum(1 for a in json.loads((out_data / "alerts.json").read_text())["alerts"] if a["active_now"]),
              "status": {k: status[k] for k in ("arrivals_total", "days_with_data")}}
+    index.update(api_endpoints(api_base))        # api_base, live_url, assessed_alerts_url, reports_base, stations_catalog
     (out_data / "index.json").write_text(json.dumps(index, default=str))
     try:
         from .digest import build_digest
@@ -529,19 +672,31 @@ def build(data_dir: Path, site_src: Path, out: Path, static: StaticGTFS, targets
 
 
 def build_from_data(args) -> dict:
+    from . import mirror
     data_dir = Path(args.data_dir)
+    jobs = int(getattr(args, "jobs", 1) or 1)
+    skip_learned = bool(getattr(args, "skip_learned", False))
+    api_base = getattr(args, "api_base", None) or None
     targets = lib.load_targets(args.targets)
     static = lib.load_static(args.gtfs)
     store = Store(":memory:")
     stops_of_interest, _, _ = lib.stops_and_feeds(static, targets)
     network = lib.load_network_arrivals(data_dir, days=NETWORK_TRAIN_DAYS)
+    from_mirror = (data_dir / mirror.MANIFEST).exists()
+    coverage: list[tuple[float, float]] | None = None
     backfill_days: list[str] = []
-    mpath = data_dir / "arrivals_all" / "backfill_manifest.json"
-    if mpath.exists():
-        try:
-            mf = json.loads(mpath.read_text()); backfill_days = [d for d, v in mf.get("days", {}).items() if v.get("rows")]
-        except Exception:
-            pass
+    if from_mirror:
+        # the engine's days: every stop, full when the row count says so; exact polling intervals from its poll log
+        backfill_days = mirror.coverage_days(data_dir)
+        coverage = mirror.build_coverage(data_dir)
+        logging.info("mirror %s: %d full days, %d coverage intervals", data_dir, len(backfill_days), len(coverage))
+    else:
+        mpath = data_dir / "arrivals_all" / "backfill_manifest.json"
+        if mpath.exists():
+            try:
+                mf = json.loads(mpath.read_text()); backfill_days = [d for d, v in mf.get("days", {}).items() if v.get("rows")]
+            except Exception:
+                pass
     # Network-wide history at the stops of interest feeds the station reports, journeys and transfers
     # straight away (weeks of baseline from the backfill); our own rows replace archive rows on conflict.
     if network is not None and not network.empty:
@@ -549,8 +704,11 @@ def build_from_data(args) -> dict:
         if not extra.empty:
             store.insert_arrivals(extra)
             logging.info("network history at stops of interest: %d rows", len(extra))
-    arrivals = lib.load_arrivals(data_dir)
-    store.insert_arrivals(arrivals)
+    arrivals = lib.load_arrivals(data_dir)      # optional: a mirror may carry arrivals_all/ only
+    if not arrivals.empty:
+        store.insert_arrivals(arrivals)
+    elif network is None or network.empty:
+        logging.warning("%s has neither arrivals/ nor arrivals_all/: the station reports will be empty", data_dir)
     alerts = lib.load_alerts(data_dir)
     if not alerts.empty:
         store.upsert_alerts(alerts, seen_ts=time.time())
@@ -560,12 +718,14 @@ def build_from_data(args) -> dict:
     context["alerts_archive"] = lib.load_alerts_archive(data_dir)
     context["nws_alerts"] = lib.load_context(data_dir, "nws_alerts")
     context["_network_arrivals"] = network
-    context["_eta_samples"] = lib.load_eta_samples(data_dir, days=45)
-    context["_dwells"] = lib.load_dwells(data_dir, days=45)
+    # the hourly build's tables at the stops of interest only (what the engine's dwells/ and eta_samples/ hold anyway)
+    context["_eta_samples"] = lib.load_eta_samples(data_dir, days=45, stops=stops_of_interest)
+    context["_dwells"] = lib.load_dwells(data_dir, days=45, stops=stops_of_interest)
     context["_holds"] = lib.load_holds(data_dir, days=30)
     context["_segment_runs"] = lib.load_segment_runs(data_dir, days=14)
     context["_forecast_eval"] = lib.load_forecast_eval(data_dir, days=14)
-    context["_backfill_manifest"] = {"n_days": len(backfill_days), "days": backfill_days}
+    context["_backfill_manifest"] = {"n_days": len(backfill_days), "days": backfill_days, "source": "mirror" if from_mirror else "backfill"}
+    context["_coverage"] = coverage
     feed_bytes = {}
     context["_feed_bytes"] = feed_bytes
     if not args.no_feeds:
@@ -584,8 +744,13 @@ def build_from_data(args) -> dict:
                 alerts = pd.concat([alerts, fresh], ignore_index=True).drop_duplicates(["alert_id", "active_start"], keep="last")
         except Exception as exc:
             logging.warning("alerts unavailable at build time: %s", exc)
+    now_arg = getattr(args, "now", None)
+    now = (datetime.fromisoformat(now_arg) if isinstance(now_arg, str) else now_arg) or datetime.now(NY_TZ)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=NY_TZ)
     return build(data_dir, Path(args.site_src), Path(args.out), static, targets, store, alerts, context,
-                 lib.load_runs(data_dir), datetime.now(NY_TZ), "live", feed_bytes)
+                 lib.load_runs(data_dir), now, "live", feed_bytes,
+                 skip_learned=skip_learned, jobs=jobs, gtfs_path=args.gtfs, api_base=api_base)
 
 
 def build_synthetic(args) -> dict:
@@ -672,8 +837,18 @@ def main(argv=None) -> int:
     ap.add_argument("--out", default=str(lib.ROOT / "_site"))
     ap.add_argument("--synthetic", action="store_true")
     ap.add_argument("--no-feeds", action="store_true", help="skip fetching the realtime feeds for the live snapshot")
+    ap.add_argument("--skip-learned", action="store_true", help="do not train the arrival model (the Mac's bundle installs its card)")
+    ap.add_argument("--jobs", type=int, default=1, help="worker processes for the station analyses and model fits")
+    ap.add_argument("--api-base", default=os.environ.get("WHICHWAY_API_BASE") or None,
+                    help="the engine's origin, published as api_base/live_url/assessed_alerts_url/reports_base/stations_catalog")
+    ap.add_argument("--refresh-learned-index", action="store_true",
+                    help="only rewrite <out>/data/index.json's learned_model from the model card now installed there")
+    ap.add_argument("--now", default=None, help="build as of this ISO time instead of the clock (reproducible replays)")
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", stream=sys.stderr)
+    if args.refresh_learned_index:
+        print(json.dumps({"learned_model": refresh_learned_index(Path(args.out) / "data"), "out": args.out}))
+        return 0
     index = build_synthetic(args) if args.synthetic else build_from_data(args)
     print(json.dumps({"targets": [(t["id"], t["status"]) for t in index["targets"]], "out": args.out}))
     return 0

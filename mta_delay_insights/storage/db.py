@@ -19,6 +19,7 @@ CREATE TABLE IF NOT EXISTS snapshots (
     feed TEXT NOT NULL, fetched_at REAL NOT NULL, feed_ts REAL,
     n_trip_updates INTEGER, n_vehicles INTEGER, n_arrivals_emitted INTEGER
 );
+CREATE INDEX IF NOT EXISTS ix_snap_ts ON snapshots(fetched_at);
 CREATE TABLE IF NOT EXISTS predictions (
     snapshot_ts REAL NOT NULL, feed TEXT, trip_id TEXT NOT NULL, route_id TEXT, start_date TEXT,
     direction TEXT, stop_id TEXT NOT NULL, stop_sequence INTEGER, arrival_ts REAL, departure_ts REAL
@@ -32,6 +33,7 @@ CREATE TABLE IF NOT EXISTS arrivals (
     UNIQUE(trip_key, stop_id) ON CONFLICT REPLACE
 );
 CREATE INDEX IF NOT EXISTS ix_arr_stop_ts ON arrivals(stop_id, arrival_ts);
+CREATE INDEX IF NOT EXISTS ix_arr_ts ON arrivals(arrival_ts);
 CREATE INDEX IF NOT EXISTS ix_arr_trip ON arrivals(trip_key);
 CREATE TABLE IF NOT EXISTS eta_samples (
     trip_key TEXT NOT NULL, route_id TEXT, stop_id TEXT NOT NULL, at_stop TEXT NOT NULL, at_ts REAL NOT NULL,
@@ -39,12 +41,14 @@ CREATE TABLE IF NOT EXISTS eta_samples (
     UNIQUE(trip_key, stop_id, at_stop) ON CONFLICT REPLACE
 );
 CREATE INDEX IF NOT EXISTS ix_eta_stop ON eta_samples(stop_id, at_ts);
+CREATE INDEX IF NOT EXISTS ix_eta_ts ON eta_samples(at_ts);
 CREATE TABLE IF NOT EXISTS dwells (
     trip_key TEXT NOT NULL, route_id TEXT, direction TEXT, stop_id TEXT NOT NULL,
     stopped_from_ts REAL NOT NULL, stopped_to_ts REAL NOT NULL, dwell_sec REAL, polls INTEGER,
     UNIQUE(trip_key, stop_id) ON CONFLICT REPLACE
 );
 CREATE INDEX IF NOT EXISTS ix_dwell_stop ON dwells(stop_id, stopped_from_ts);
+CREATE INDEX IF NOT EXISTS ix_dwell_ts ON dwells(stopped_from_ts);
 CREATE TABLE IF NOT EXISTS alerts (
     alert_id TEXT NOT NULL, alert_type TEXT, planned INTEGER, cause_category TEXT,
     created_at REAL, updated_at REAL, active_start REAL, active_end REAL,
@@ -89,12 +93,17 @@ class Store:
                 self.conn.execute(f"ALTER TABLE arrivals ADD COLUMN {c} TEXT")
         self.conn.commit()
 
-    def __init__(self, path: str | Path = ":memory:"):
+    def __init__(self, path: str | Path = ":memory:", read_only: bool = False):
         self.path = str(path)
+        self.read_only = read_only
+        self._lock = threading.RLock()
+        if read_only:
+            # a reader of an existing file (the workers of a parallel site build share one snapshot): no schema, no WAL switch
+            self.conn = sqlite3.connect(f"file:{self.path}?mode=ro", uri=True, check_same_thread=False, timeout=30.0)
+            return
         if self.path != ":memory:":
             Path(self.path).parent.mkdir(parents=True, exist_ok=True)
-        self._lock = threading.RLock()
-        self.conn = sqlite3.connect(self.path, check_same_thread=False)
+        self.conn = sqlite3.connect(self.path, check_same_thread=False, timeout=30.0)
         self.conn.execute("PRAGMA journal_mode=WAL") if self.path != ":memory:" else None
         self.conn.executescript(SCHEMA)
         self._migrate()
@@ -235,6 +244,19 @@ class Store:
         return pd.read_sql(q, self.conn, params=args)
 
     @_serialized
+    def arrivals_count(self, start_ts: float | None = None, end_ts: float | None = None) -> int:
+        q = "SELECT COUNT(*) FROM arrivals WHERE 1=1"
+        args: list = []
+        if start_ts is not None:
+            q += " AND arrival_ts >= ?"
+            args.append(start_ts)
+        if end_ts is not None:
+            q += " AND arrival_ts < ?"
+            args.append(end_ts)
+        row = self.conn.execute(q, args).fetchone()
+        return int(row[0]) if row else 0
+
+    @_serialized
     def arrivals_for_trips(self, trip_keys: Iterable[str]) -> pd.DataFrame:
         keys = list(trip_keys)
         if not keys:
@@ -298,6 +320,20 @@ class Store:
     @_serialized
     def telemetry_count(self) -> int:
         return int(self.conn.execute("SELECT COUNT(*) FROM telemetry").fetchone()[0])
+
+    @_serialized
+    def snapshot(self, path: str | Path) -> Path:
+        """Copy the database (an in-memory one included) to a file other processes can open read-only."""
+        p = Path(path)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        if p.exists():
+            p.unlink()
+        dst = sqlite3.connect(str(p))
+        try:
+            self.conn.backup(dst)
+        finally:
+            dst.close()
+        return p
 
     @_serialized
     def close(self) -> None:

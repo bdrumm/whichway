@@ -22,10 +22,21 @@ from .status import HOLD_SEC, STALL_SLACK_SEC
 LINE_VIEW_ROUTES = ["1", "2", "3", "4", "5", "6", "7", "A", "C", "E", "B", "D", "F", "M", "G", "J", "Z", "L", "N", "Q", "R", "W", "SI"]
 
 
+def api_endpoints(api_base: str | None) -> dict:
+    """The engine's routes (plan A5) under ``api_base`` (the Worker's origin), for client_schedule.json and index.json.
+    ``alerts_url`` is not among them: that key means the MTA alerts feed and must keep meaning it."""
+    if not api_base:
+        return {}
+    base = api_base.rstrip("/") + "/"
+    return {"api_base": base, "live_url": base + "data/live.json", "assessed_alerts_url": base + "data/alerts.json",
+            "reports_base": base + "data/reports/", "stations_catalog": base + "data/stations.json"}
+
+
 def export_client_schedule(static: StaticGTFS, resolved: list[dict], journeys: list, out_data: Path, now: datetime,
                            feeds: list[str] | None = None, feed_urls: dict[str, str] | None = None, demo_now: float | None = None,
-                           extra_routes: list[str] | None = None) -> dict:
+                           extra_routes: list[str] | None = None, api_base: str | None = None) -> dict:
     """``feed_urls`` overrides the feed URLs (the synthetic preview serves recorded feeds next to the site);
+    ``api_base`` adds the engine's endpoints (``api_endpoints``) when the live board is served by the Worker;
     ``demo_now`` pins the browser's clock to the snapshot time so a recorded feed stays readable;
     ``extra_routes`` adds lines (topology + today's schedule) beyond the ones the targets and journeys need,
     for the Line view's live overlay. Writes client_schedule.json (small, for the Live page) and
@@ -89,6 +100,7 @@ def export_client_schedule(static: StaticGTFS, resolved: list[dict], journeys: l
            "demo_now": demo_now,
            "constants": {"hold_sec": HOLD_SEC, "stall_slack_sec": STALL_SLACK_SEC, "past_slack_sec": 90, "gap_ratio": config.DEFAULTS.gap_ratio, "bunching_ratio": config.DEFAULTS.bunching_ratio,
                          "hold_extra_sec": DEFAULT_HOLD_EXTRA_SEC, "min_headway_sec": MIN_HEADWAY_SEC}}
+    out.update(api_endpoints(api_base))
     (out_data / "client_schedule.json").write_text(json.dumps(out))
     return out
 

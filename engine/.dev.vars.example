@@ -1,0 +1,2 @@
+# Copy to .dev.vars (git-ignored) for `npm run dev`: the admin key the /admin/* routes expect.
+ADMIN_KEY=change-me

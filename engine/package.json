@@ -1,0 +1,16 @@
+{
+  "name": "whichway-engine",
+  "private": true,
+  "type": "module",
+  "description": "Cloudflare Worker + Durable Object that polls the MTA feeds every 30 s for every stop, keeps the store in D1, writes the day files to R2 and serves live boards",
+  "scripts": {
+    "test": "node --test",
+    "dev": "wrangler dev --test-scheduled",
+    "deploy": "wrangler deploy",
+    "tail": "wrangler tail",
+    "vendor": "cp ../site/rt-client.js vendor/rt-client.js",
+    "migrate": "wrangler d1 migrations apply whichway-engine --remote",
+    "smoke": "scripts/smoke.sh",
+    "fixture": "node scripts/compact_fixture.mjs"
+  }
+}

@@ -454,7 +454,7 @@ class Lake:
         db = Path(db)
         if not db.exists():
             return {"error": f"no store at {db}"}
-        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=30.0)
         report = {"tables": {}}
         try:
             for src_table, table in STORE_DAY_TABLES.items():
@@ -476,7 +476,7 @@ class Lake:
                         continue
                     lo, hi = day_bounds(date.fromisoformat(d))
                     df = pd.read_sql(f"SELECT * FROM {src_table} WHERE {ts_col} >= ? AND {ts_col} < ?", con, params=(lo, hi))
-                    n = self.write(table, d, MAC, df, merge=False)
+                    n = self.write(table, d, MAC, df, merge=True)
                     have[d] = {"rows": per_day[d], "at": time.time()}
                     exported[d] = n
                 report["tables"][table] = {"days": len(exported), "rows": int(sum(exported.values()))}
@@ -579,7 +579,17 @@ class Lake:
             d = self.root / table
             if d.exists() and any(d.glob("day=*/source=*/rows.parquet")):
                 glob = (d / "day=*" / "source=*" / "rows.parquet").as_posix()
-                con.execute(f"CREATE VIEW {table} AS SELECT * FROM read_parquet('{glob}', hive_partitioning=true, union_by_name=true)")
+                if table == "arrivals":
+                    # Preserve both the arrival provenance column (row_source) and the hive partition (source)
+                    con.execute(
+                        f"CREATE VIEW {table} AS "
+                        f"SELECT * EXCLUDE (source, filename), source AS row_source, "
+                        f"regexp_extract(filename, 'day=([^/]+)', 1) AS day, "
+                        f"regexp_extract(filename, 'source=([^/]+)', 1) AS source "
+                        f"FROM read_parquet('{glob}', filename=true, hive_partitioning=false, union_by_name=true)"
+                    )
+                else:
+                    con.execute(f"CREATE VIEW {table} AS SELECT * FROM read_parquet('{glob}', hive_partitioning=true, union_by_name=true)")
         return con
 
     def sql(self, query: str) -> pd.DataFrame:

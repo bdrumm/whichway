@@ -13,7 +13,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
-      - run: pip install -e ".[dev,lake]"
+      - uses: actions/setup-node@v4   # tests/test_engine_parity.py replays the engine (node:sqlite needs 24+)
+        with:
+          node-version: "24"
+      - run: pip install -e ".[dev,lake,cloud]"
       - run: pytest -q
   relay:
     # the trip relay (relay/, a Cloudflare Worker) against a fake GitHub, with Node's own test runner
@@ -25,3 +28,14 @@ jobs:
           node-version: "22"
       - run: node --test
         working-directory: relay
+  engine:
+    # the data engine (engine/, a Cloudflare Worker + Durable Object) with Node's own test runner: D1 is faked over
+    # node:sqlite, R2 and the object's storage in memory, the feeds from recorded polls
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - run: node --test
+        working-directory: engine

@@ -84,6 +84,23 @@ def haversine_m(a: tuple, b: tuple) -> float:
 _STEM_RE = re.compile(r"^(\d+_[^.]+\.\.?[NS])")
 
 
+def active_services(calendar: pd.DataFrame, calendar_dates: pd.DataFrame, service_date: date) -> set[str]:
+    """Service ids running on a date: calendar.txt rows whose weekday flag and span match, plus the day's additions and
+    minus its removals in calendar_dates.txt."""
+    ymd = service_date.strftime("%Y%m%d")
+    dow = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"][service_date.weekday()]
+    active: set[str] = set()
+    if calendar is not None and len(calendar):
+        cal = calendar
+        mask = (cal[dow].astype(str) == "1") & (cal["start_date"] <= ymd) & (cal["end_date"] >= ymd)
+        active |= set(cal[mask]["service_id"])
+    if calendar_dates is not None and len(calendar_dates):
+        cd = calendar_dates[calendar_dates["date"] == ymd]
+        active |= set(cd[cd["exception_type"].astype(str) == "1"]["service_id"])
+        active -= set(cd[cd["exception_type"].astype(str) == "2"]["service_id"])
+    return active
+
+
 def rt_trip_stem(trip_id: str) -> str:
     """The suffix without its path code (``020300_L..N01R`` -> ``020300_L..N``). Some feeds (the L, some
     G and 7 trips) publish realtime ids without the path code, so matching falls back to the stem."""
@@ -116,29 +133,64 @@ class StaticGTFS:
     # ------------------------------------------------------------------ #
     # Loading
     # ------------------------------------------------------------------ #
-    @classmethod
-    def load(cls, source: str | Path | bytes) -> "StaticGTFS":
-        """Load from a directory, a zip path, or raw zip bytes."""
+    @staticmethod
+    def _read_tables(source: str | Path | bytes, names: list[str]) -> dict[str, pd.DataFrame]:
+        """The named GTFS tables (as strings) from a directory, a zip path or raw zip bytes; absent ones are left out."""
         tables: dict[str, pd.DataFrame] = {}
         if isinstance(source, (bytes, bytearray)):
             zf = zipfile.ZipFile(io.BytesIO(source))
-            tables = {n: pd.read_csv(zf.open(n), dtype=str) for n in zf.namelist()
-                      if n in REQUIRED_FILES + OPTIONAL_FILES}
+            tables = {n: pd.read_csv(zf.open(n), dtype=str) for n in zf.namelist() if n in names}
         else:
             p = Path(source)
             if p.is_dir():
-                for name in REQUIRED_FILES + OPTIONAL_FILES:
+                for name in names:
                     f = p / name
                     if f.exists():
                         tables[name] = pd.read_csv(f, dtype=str)
             else:
                 zf = zipfile.ZipFile(p)
-                tables = {n: pd.read_csv(zf.open(n), dtype=str) for n in zf.namelist()
-                          if n in REQUIRED_FILES + OPTIONAL_FILES}
+                tables = {n: pd.read_csv(zf.open(n), dtype=str) for n in zf.namelist() if n in names}
+        return tables
+
+    @classmethod
+    def load(cls, source: str | Path | bytes) -> "StaticGTFS":
+        """Load from a directory, a zip path, or raw zip bytes."""
+        tables = cls._read_tables(source, REQUIRED_FILES + OPTIONAL_FILES)
         missing = [n for n in REQUIRED_FILES if n not in tables]
         if missing:
             raise ValueError(f"GTFS source is missing {missing}")
         return cls._from_tables(tables)
+
+    @classmethod
+    def calendar_span(cls, source: str | Path | bytes) -> tuple[date, date]:
+        """First and last service date of a feed, from calendar.txt (plus the days calendar_dates.txt adds), without
+        reading the timetable; feed_info.txt stands in when there is no calendar. Cheap enough to run on every
+        cached version when picking the one that covers today (pipeline/gtfs.py)."""
+        t = cls._read_tables(source, ["calendar.txt", "calendar_dates.txt", "feed_info.txt"])
+        starts: list[str] = []
+        ends: list[str] = []
+        cal = t.get("calendar.txt")
+        if cal is not None and len(cal) and {"start_date", "end_date"} <= set(cal.columns):
+            starts += [s for s in cal["start_date"].dropna().astype(str) if s.strip()]
+            ends += [s for s in cal["end_date"].dropna().astype(str) if s.strip()]
+        cd = t.get("calendar_dates.txt")
+        if cd is not None and len(cd) and {"date", "exception_type"} <= set(cd.columns):
+            added = [s for s in cd[cd["exception_type"].astype(str) == "1"]["date"].dropna().astype(str) if s.strip()]
+            starts += added
+            ends += added
+        if not starts:
+            fi = t.get("feed_info.txt")
+            if fi is not None and len(fi) and {"feed_start_date", "feed_end_date"} <= set(fi.columns):
+                row = fi.iloc[0]
+                starts, ends = [str(row["feed_start_date"])], [str(row["feed_end_date"])]
+        if not starts or not ends:
+            raise ValueError("GTFS source has no calendar")
+        ymd = lambda s: datetime.strptime(s.strip(), "%Y%m%d").date()
+        return ymd(min(starts)), ymd(max(ends))
+
+    def covers(self, service_date: date) -> bool:
+        """Whether any service runs on the date: a feed published for the coming period has none for today."""
+        return bool(self.active_services(service_date))
 
     @classmethod
     def download(cls, key_or_url: str = "subway", dest: str | Path | None = None,
@@ -257,9 +309,14 @@ class StaticGTFS:
         parents = self.stops[(self.stops["location_type"].astype(str) == "1") |
                              (self.stops["parent_station"].isna()) |
                              (self.stops["parent_station"].astype(str) == "")]
+        cols = ["stop_id", "stop_name", "stop_lat", "stop_lon"]
+        exact = parents[parents["stop_id"] == query]
+        if not exact.empty:
+            # an exact parent id is that station only: "125" is 59 St-Columbus Circle, not every "125 St"
+            return exact[cols].reset_index(drop=True)
         q = query.lower()
-        mask = parents["stop_name"].str.lower().str.contains(q, regex=False) | (parents["stop_id"] == query)
-        return parents[mask][["stop_id", "stop_name", "stop_lat", "stop_lon"]].reset_index(drop=True)
+        mask = parents["stop_name"].str.lower().str.contains(q, regex=False)
+        return parents[mask][cols].reset_index(drop=True)
 
     def station_platforms(self, parent_id: str) -> list[str]:
         kids = self.stops[self.stops["parent_station"] == parent_id]["stop_id"].tolist()
@@ -285,18 +342,17 @@ class StaticGTFS:
     # Calendar
     # ------------------------------------------------------------------ #
     def active_services(self, service_date: date) -> set[str]:
-        ymd = service_date.strftime("%Y%m%d")
-        dow = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"][service_date.weekday()]
-        active: set[str] = set()
-        if len(self.calendar):
-            cal = self.calendar
-            mask = (cal[dow].astype(str) == "1") & (cal["start_date"] <= ymd) & (cal["end_date"] >= ymd)
-            active |= set(cal[mask]["service_id"])
-        if len(self.calendar_dates):
-            cd = self.calendar_dates[self.calendar_dates["date"] == ymd]
-            active |= set(cd[cd["exception_type"].astype(str) == "1"]["service_id"])
-            active -= set(cd[cd["exception_type"].astype(str) == "2"]["service_id"])
-        return active
+        return active_services(self.calendar, self.calendar_dates, service_date)
+
+    @classmethod
+    def calendar_covers(cls, source: str | Path | bytes, service_date: date) -> bool:
+        """Whether the feed has any service on the date, from calendar.txt and calendar_dates.txt alone (no timetable
+        read): what the schedule selector asks of each cached version."""
+        t = cls._read_tables(source, ["calendar.txt", "calendar_dates.txt"])
+        cal = t.get("calendar.txt", pd.DataFrame(columns=["service_id", "monday", "tuesday", "wednesday", "thursday", "friday",
+                                                           "saturday", "sunday", "start_date", "end_date"]))
+        cald = t.get("calendar_dates.txt", pd.DataFrame(columns=["service_id", "date", "exception_type"]))
+        return bool(active_services(cal, cald, service_date))
 
     # ------------------------------------------------------------------ #
     # Schedule

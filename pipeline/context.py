@@ -18,6 +18,22 @@ from mta_delay_insights.sources import open_data, weather
 from . import lib
 
 
+def ridership_profiles_by_complex(hourly: pd.DataFrame) -> pd.DataFrame:
+    """``open_data.ridership_profile`` per station complex: columns station_complex_id, day_type, hour, riders_per_hour.
+    The nightly all-stations job (pipeline/stations.py) reads it as ``context/ridership_profile_complex.csv.gz``."""
+    cols = ["station_complex_id", "day_type", "hour", "riders_per_hour"]
+    if hourly is None or hourly.empty:
+        return pd.DataFrame(columns=cols)
+    frames = []
+    for cid, g in hourly.groupby(hourly["station_complex_id"].astype(str)):
+        prof = open_data.ridership_profile(g)
+        if prof.empty:
+            continue
+        prof["station_complex_id"] = cid
+        frames.append(prof[cols])
+    return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame(columns=cols)
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--data-dir", default=str(lib.DEFAULT_DATA_DIR))
@@ -25,6 +41,8 @@ def main(argv=None) -> int:
     ap.add_argument("--gtfs", default="data/gtfs_subway.zip")
     ap.add_argument("--since", default=(date.today() - timedelta(days=800)).strftime("%Y-%m-01"))
     ap.add_argument("--days", type=int, default=60, help="days of hourly ridership and weather")
+    ap.add_argument("--ridership-all", action="store_true",
+                    help="hourly ridership for every station complex -> context/ridership_profile_complex.csv.gz (the nightly all-stations job's rider impact)")
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", stream=sys.stderr)
     data_dir = Path(args.data_dir)
@@ -63,9 +81,13 @@ def main(argv=None) -> int:
             if not hit.empty:
                 complex_ids[t["id"]] = str(hit.iloc[0]["complex_id"])
         record["complex_ids"] = complex_ids
+        end = date.today() + timedelta(days=1)
+        start = end - timedelta(days=args.days)
+        if args.ridership_all:
+            # every complex, aggregated server-side per hour (no station_complex_id clause); paged by the client
+            step("ridership_profile_complex",
+                 lambda: ridership_profiles_by_complex(client.hourly_ridership(None, start.isoformat(), end.isoformat())))
         if complex_ids:
-            end = date.today() + timedelta(days=1)
-            start = end - timedelta(days=args.days)
             hourly = step("ridership_hourly", lambda: client.hourly_ridership(sorted(set(complex_ids.values())),
                                                                               start.isoformat(), end.isoformat()))
             if hourly is not None:

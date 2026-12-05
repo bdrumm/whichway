@@ -1,5 +1,6 @@
 import { barChart, lineChart, heatmap, sparkline, stringline, trackDiagram, fmt, seriesColor } from "./charts.js";
 import { createClientLive, lineBoard, planJourneys, journeyFeeds, trainProgress, stationIndex, enumeratePaths, reachableStations, schedHeadwayAt, pathTrips, predictBoard } from "./rt-client.js";
+import { resolveStation, catalogMeta, catalogUrl, groupByLine, dirText } from "./stations.js";
 
 const app = document.getElementById("app");
 // Where the JSON lives. Normally next to the page (built site). When GitHub Pages serves the
@@ -21,6 +22,14 @@ async function load(path) {
   await dataReady;
   if (!cache.has(path)) cache.set(path, fetch(DATA + path, { cache: "no-cache" }).then(r => { if (!r.ok) throw new Error(`${path}: ${r.status}`); return r.json(); }));
   return cache.get(path);
+}
+// The data engine's API (index.json's api_base, when the batch publishes one): the nightly all-stations reports and
+// their catalog. live.json comes from the engine too when index.json names a live_url; otherwise from the build.
+let API = null;
+const liveUrl = idx => (idx && idx.live_url) || DATA + "live.json";
+async function loadUrl(url) {
+  if (!cache.has(url)) cache.set(url, fetch(url, { cache: "no-cache" }).then(r => { if (!r.ok) throw new Error(`${url}: ${r.status}`); return r.json(); }));
+  return cache.get(url);
 }
 const h = (tag, cls, text, parent) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; if (parent) parent.appendChild(e); return e; };
 const link = (href, text, parent, cls) => { const a = h("a", cls, text, parent); a.href = href; return a; };
@@ -45,6 +54,7 @@ async function render() {
   app.replaceChildren(); h("p", "muted", "Loading…", app);
   try {
     const idx = await load("index.json");
+    API = idx.api_base ? (String(idx.api_base).endsWith("/") ? idx.api_base : idx.api_base + "/") : null;
     document.getElementById("generated").textContent = `updated ${dateTime(idx.generated_at)}${idx.mode === "synthetic" ? " · synthetic preview" : ""}${dataSource !== "same-origin" ? ` · data: ${dataSource}` : ""}`;
     app.replaceChildren();
     await (routes[section] || home)(idx, arg);
@@ -110,6 +120,7 @@ async function home(idx) {
     h("div", "tiny muted", `${fmt.num(t.arrival_count)} arrivals · ${t.coverage_windows?.span_hours ?? "?"} h of coverage`, card);
     link(`#/station/${t.id}`, "Open report →", card, "small").style.display = "inline-block";
   }
+  await platformPicker(idx);
   if ((idx.routes || []).length) {
     h("h2", null, "Routes and transfers", app);
     const rg = h("div", "grid", null, app);
@@ -138,18 +149,65 @@ async function home(idx) {
 }
 function tile(parent, label, value, delta) { const t = h("div", "tile", null, parent); h("div", "label", label, t); h("div", "value", value, t); if (delta) h("div", "delta", delta, t); return t; }
 
+// "Every platform": the nightly catalog (stations.json) as a picker grouped by line plus a name search.
+async function platformPicker(idx) {
+  const cu = catalogUrl(idx);
+  if (!cu) return;
+  let cat;
+  try { cat = await loadUrl(cu); } catch (e) { return; }
+  const all = cat.stations || [];
+  if (!all.length) return;
+  h("h2", null, "Every platform", app);
+  h("p", "small secondary", `${all.length} platforms, ${cat.n_reported || 0} with a nightly report${cat.generated_at ? ` (generated ${dateTime(cat.generated_at)})` : ""}. The cards above are refreshed hourly; every other platform is analysed once a night with the same method.`, app);
+  const filters = h("div", "filters", null, app);
+  h("label", "small secondary", "By line", filters);
+  const sel = h("select", null, null, filters); h("option", null, "choose a platform…", sel).value = "";
+  for (const g of groupByLine(all)) {
+    const og = h("optgroup", null, null, sel); og.label = `${g.route} (${g.items.length})`;
+    g.items.forEach(s => { const o = h("option", null, `${s.name} · ${dirText(s.direction)} ${(s.routes || []).join("/")}${s.severity ? ` · ${s.severity.label} ${s.severity.score}` : s.status !== "ok" ? " · no report yet" : ""}`, og); o.value = s.stop_id; });
+  }
+  sel.addEventListener("change", () => { if (sel.value) location.hash = `#/station/${sel.value}`; });
+  h("label", "small secondary", "Search", filters);
+  combobox(filters, { placeholder: "station name or line…", value: null, width: "320px",
+    items: all.map(s => ({ id: s.stop_id, label: `${s.name} (${dirText(s.direction)} ${(s.routes || []).join("/")})`, search: `${s.name} ${(s.routes || []).join(" ")} ${s.stop_id}`.toLowerCase(), s })),
+    render: (it, li) => { const top = h("div", null, null, li); h("strong", null, it.s.name, top); top.append(` ${dirText(it.s.direction)} `); (it.s.routes || []).forEach(r => routeBullet(r, top));
+      h("div", "how", it.s.severity ? `${it.s.severity.label} · ${it.s.severity.score}${it.s.verdict ? ` · ${it.s.verdict}` : ""}` : (it.s.status === "ok" ? "" : "no report yet"), li); },
+    onPick: it => { location.hash = `#/station/${it.id}`; } });
+}
+
 // ---------------------------------------------------------------- station report
 async function station(idx, id) {
-  const meta = idx.targets.find(t => t.id === id);
-  if (!meta) { h("div", "empty", "Unknown station.", app); return; }
-  const r = await load(`reports/${id}.json`);
+  const res = resolveStation(idx, id, DATA);
+  if (!res) { h("div", "empty", "Unknown station.", app); return; }
+  let meta = res.meta, r = null;
+  if (res.kind === "featured") r = await load(`reports/${id}.json`);
+  else {
+    // every other platform: the nightly job's report from the API, its name and routes from the catalog
+    let cat = null;
+    if (res.catalogUrl) { try { cat = await loadUrl(res.catalogUrl); } catch (e) { /* the catalog is optional */ } }
+    meta = catalogMeta(cat, id);
+    try { r = await loadUrl(res.reportUrl); } catch (e) { r = null; }
+    if (!meta && !r) { h("div", "empty", `No report for platform ${id}.`, app); return; }
+    if (!meta) meta = { id, stop_id: id, station: r.station, station_name: r.station_name || id, direction: r.direction || id.slice(-1), routes: r.routes || [], label: r.label || id };
+    if (!r) r = { status: "missing", message: "The nightly job has not produced a report for this platform yet." };
+  }
+  await renderReport(meta, r, { nightly: res.kind === "nightly" });
+}
+
+// One platform's report page: a featured target (the hourly build) or any platform (the nightly all-stations job).
+async function renderReport(meta, r, { nightly = false } = {}) {
   const head = h("div", null, null, app);
-  const t1 = h("h1", null, null, head); meta.routes.forEach(x => routeBullet(x, t1)); t1.append(` ${meta.station_name || meta.station}`);
+  const t1 = h("h1", null, null, head); (meta.routes || []).forEach(x => routeBullet(x, t1)); t1.append(` ${meta.station_name || meta.station}`);
   h("div", "secondary", `${meta.direction === "N" ? "Uptown / northbound" : "Downtown / southbound"} arrivals · ${meta.label}`, head);
+  if (nightly) {
+    const b = h("div", "small secondary", null, head); b.style.marginTop = ".4rem";
+    b.append(`All-stations report, nightly, generated ${r.generated_at ? dateTime(r.generated_at) : "–"} · platform ${meta.stop_id || meta.id}${r.bootstrap_iterations ? ` · ${r.bootstrap_iterations} bootstrap iterations` : ""}${r.route_share_of_entries != null ? ` · rider share ${(r.route_share_of_entries * 100).toFixed(0)}% of the complex` : ""}`);
+    if (meta.featured) { b.append(" · "); link(`#/station/${meta.featured}`, "hourly report for this platform →", b); }
+  }
   if (r.status !== "ok") {
     const e = h("div", "empty", null, app); e.style.marginTop = "1rem";
-    h("div", null, "Collecting data for this platform.", e); h("div", "small muted", r.message || "", e);
-    h("p", "small secondary", "The hourly pipeline appends observed arrivals; a baseline comparison appears after about two days of coverage.", e);
+    h("div", null, nightly ? "No report for this platform yet." : "Collecting data for this platform.", e); h("div", "small muted", r.message || "", e);
+    h("p", "small secondary", nightly ? "The nightly job analyses every platform with arrivals in the last 45 days; a report appears after its next run." : "The hourly pipeline appends observed arrivals; a baseline comparison appears after about two days of coverage.", e);
     return;
   }
   const tiles = h("div", "tiles", null, app); tiles.style.marginTop = "1rem";
@@ -232,8 +290,10 @@ async function station(idx, id) {
   (r.caveats || []).forEach(c => h("li", null, `caveat: ${c}`, cov));
   h("div", "tiny muted", `Sources: ${r.sources_used.join(", ")}`, det);
 
+  if (nightly && r.holds) holdsCard(r.holds);
   try {
-    const dw = await load("dwell.json");
+    // the nightly report carries its own dwell profile entry; the featured reports read the build's dwell.json
+    const dw = nightly ? { stops: r.dwell ? [r.dwell] : [], elasticity: [] } : await load("dwell.json");
     const mine = (dw.stops || []).find(x => x.stop_id === (r.target?.stop_id || r.stop_id || ""));
     if (mine) {
       h("h2", null, "Dwell time at this platform", app);
@@ -247,6 +307,17 @@ async function station(idx, id) {
       barChart(card, { title: "Median dwell by hour (seconds, lower bound from 30-second polls)", categories: HOURS, series: [{ name: "median dwell", values: mine.by_hour.map(v => v == null ? 0 : v) }], format: fmt.sec, labelEvery: 3, height: 200 });
     }
   } catch (e) { /* optional */ }
+}
+function holdsCard(hx) {
+  h("h2", null, "Holds at this platform", app);
+  const card = h("div", "card", null, app);
+  const tiles = h("div", "tiles", null, card);
+  tile(tiles, "Holds per day", fmt.num1(hx.per_day), `${hx.n} holds (stopped ≥ 2.5 min) over ${hx.days} day${hx.days === 1 ? "" : "s"}`);
+  tile(tiles, "Median hold", `${(hx.median_sec / 60).toFixed(1)} min`, `p90 ${(hx.p90_sec / 60).toFixed(1)} min · ${fmt.num1(hx.total_min)} min held in all`);
+  tile(tiles, "Worst hours", (hx.worst_hours || []).map(x => `${String(x).padStart(2, "0")}:00`).join(", ") || "–", "when trains are held most");
+  if (hx.long) tile(tiles, "Long holds (≥ 5 min)", String(hx.long.n), hx.long.share_with_alert != null ? `${(hx.long.share_with_alert * 100).toFixed(0)}% followed by an alert` : "");
+  if ((hx.longest || []).length) { const ul = h("ul", "small secondary", null, card); hx.longest.slice(0, 5).forEach(x => h("li", null, `${x.route}: ${dateTime(new Date(x.start_ts * 1000).toISOString())}, held ${(x.dwell_sec / 60).toFixed(0)} min${x.alert_latency_sec == null ? "" : x.alert_latency_sec > 0 ? ` · alert ${(x.alert_latency_sec / 60).toFixed(0)} min later` : " · alert already posted"}`, ul)); }
+  h("div", "small secondary", "From the vehicle positions: a train reported stopped at this platform for 2.5 minutes or more (origin terminals excluded). Holds are the first visible symptom of most incidents.", card);
 }
 function comparisonTable(comps, parent) {
   const wrap = h("div", "table-wrap card", null, parent);
@@ -350,8 +421,10 @@ async function lines(idx, line) {
 }
 
 // ---------------------------------------------------------------- alerts
-async function alerts() {
-  const data = await load("alerts.json");
+async function alerts(idx) {
+  // the engine's assessed alerts (fresh every two minutes) when index.json names them, else the build's snapshot
+  const data = idx && idx.assessed_alerts_url ? await loadUrl(idx.assessed_alerts_url) : await load("alerts.json");
+  data.alerts = data.alerts || [];
   h("h1", null, "Service alerts", app);
   h("p", "secondary", `Alerts seen by the collector in the last 24 hours (${data.alerts.length}); active now are listed first. Unplanned delay alerts are tagged with a cause category used by the attribution lenses; planned changes and informational notices are shown separately.`, app);
   if (!data.alerts.length) { h("div", "empty", "No alerts recorded yet.", app); return; }
@@ -543,7 +616,7 @@ async function live(idx) {
   setupClientLive(ctl, clientBox);
   async function draw() {
     let d;
-    try { await dataReady; const r = await fetch(DATA + "live.json", { cache: "no-store" }); if (!r.ok) throw new Error(String(r.status)); d = await r.json(); }
+    try { await dataReady; const r = await fetch(liveUrl(idx), { cache: "no-store" }); if (!r.ok) throw new Error(String(r.status)); d = await r.json(); }
     catch (e) { snapBox.replaceChildren(); const em = h("div", "empty", null, snapBox); h("div", null, "No live snapshot is available yet.", em); h("div", "small muted", "The pipeline publishes data/live.json during each collection run; for continuous 30-second updates turn on the live feeds above or run `mta-insights serve` locally.", em); return; }
     if (!d.generated_ts) { snapBox.replaceChildren(); h("div", "empty", "Live snapshot is starting…", snapBox); return; }
     const now = Date.now() / 1000, age = now - d.generated_ts;
@@ -559,8 +632,9 @@ async function live(idx) {
     if (d.positions) tile(tiles, "Holding or stalled", (d.positions.holding || 0) + (d.positions.stalled || 0), `${d.positions.n_with_position} trains with a position · feed optimistic for ${d.positions.feed_optimistic}`);
     const hl = d.holds_last_hour;
     if (hl && hl.n != null) tile(tiles, "Holds in the last hour", hl.n, hl.n ? `${hl.minutes} min held · ${Object.entries(hl.by_route).slice(0, 4).map(([r, n]) => `${r}: ${n}`).join(", ")}${hl.top_stops[0] ? ` · most at ${hl.top_stops[0].name}` : ""}` : "no train held ≥ 2.5 min outside a terminal");
-    tile(tiles, "Routes good", d.summary.good); tile(tiles, "Routes degraded", d.summary.degraded); tile(tiles, "Routes disrupted", d.summary.disrupted);
-    tile(tiles, "Unplanned alerts", d.alerts.length);
+    const sm = d.summary || {};
+    tile(tiles, "Routes good", sm.good ?? "–"); tile(tiles, "Routes degraded", sm.degraded ?? "–"); tile(tiles, "Routes disrupted", sm.disrupted ?? "–");
+    tile(tiles, "Unplanned alerts", (d.alerts || []).length);
 
     // Monitored stations: forecasts and downstream effects
     const inc = (d.incidents_developing || []).filter(x => !x.error);
@@ -580,7 +654,7 @@ async function live(idx) {
 
     h("h2", null, "Monitored platforms: next arrivals and downstream effects", root);
     const grid = h("div", "grid-2", null, root);
-    for (const s of d.stations) {
+    for (const s of (d.stations || [])) {
       const card = h("div", "card", null, grid);
       const hd = h("div", "row between", null, card);
       const t = h("div", null, null, hd); (s.routes || []).forEach(r => routeBullet(r, t)); h("strong", null, ` ${s.station_name || s.label}`, t);
@@ -681,7 +755,7 @@ async function plan(idx, journeyId) {
   async function draw() {
     const root = snapBox;
     let d;
-    try { await dataReady; const r = await fetch(DATA + "live.json", { cache: "no-store" }); if (!r.ok) throw new Error(String(r.status)); d = await r.json(); }
+    try { await dataReady; const r = await fetch(liveUrl(idx), { cache: "no-store" }); if (!r.ok) throw new Error(String(r.status)); d = await r.json(); }
     catch (e) { root.replaceChildren(); h("div", "empty", "No live snapshot yet. The planner needs data/live.json (published by the collector, or served by mta-insights serve); the live feeds toggle above works without it.", root); return; }
     const journeys = d.journeys || [];
     root.replaceChildren();
@@ -715,9 +789,11 @@ async function plan(idx, journeyId) {
     if (best) {
       tile(tiles, "Leave now: arrive", hhmm(best.arrive_ts), `${minTxt(best.total_sec)} door to door (${minTxt(best.total_lo_sec)}–${minTxt(best.total_hi_sec)})`);
       tile(tiles, "First train", `${best.legs[0].route_id} in ${minTxt(best.wait_sec)}`, best.legs[0].train_now_at ? `now at ${best.legs[0].train_now_at}` : "");
-      tile(tiles, "Typical at this hour", minTxt(j.typical_total_sec), "schedule + typical waits");
-      const delta = best.total_sec - j.typical_total_sec;
-      tile(tiles, "Right now vs typical", `${delta >= 0 ? "+" : "−"}${Math.abs(delta / 60).toFixed(0)} min`, delta > 180 ? "slower than usual" : delta < -180 ? "faster than usual" : "about normal");
+      tile(tiles, "Typical at this hour", minTxt(j.typical_total_sec), j.typical_total_sec != null ? "schedule + typical waits" : "needs the hourly model snapshot");
+      if (j.typical_total_sec != null) {
+        const delta = best.total_sec - j.typical_total_sec;
+        tile(tiles, "Right now vs typical", `${delta >= 0 ? "+" : "−"}${Math.abs(delta / 60).toFixed(0)} min`, delta > 180 ? "slower than usual" : delta < -180 ? "faster than usual" : "about normal");
+      }
     } else {
       h("div", "empty", "No catchable train within the next hour appears in the feed for the first leg.", root);
     }
@@ -1083,7 +1159,7 @@ async function linePage(idx, arg) {
   const snap = d.snapshot, dev = d.deviation;
   const route = snap.route;
   let sim = null;
-  try { const lv = await fetch(DATA + "live.json", { cache: "no-store" }); if (lv.ok) { const live = await lv.json(); sim = (live.simulation || []).find(e => e.route === route && e.direction === snap.direction) || null;
+  try { const lv = await fetch(liveUrl(idx), { cache: "no-store" }); if (lv.ok) { const live = await lv.json(); sim = (live.simulation || []).find(e => e.route === route && e.direction === snap.direction) || null;
     if (sim && Math.abs((sim.scenarios.baseline.now || 0) - snap.now) > 1800) sim = null; } } catch (e) { /* optional */ }
   const simName = sid => { const st = sim && sim.scenarios.baseline.stops.find(x => x.stop_id === sid); return st ? st.name : sid; };
   const tiles = h("div", "tiles", null, root);

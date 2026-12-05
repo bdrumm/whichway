@@ -30,8 +30,10 @@ def _unplanned_delays(alerts: pd.DataFrame | None) -> pd.DataFrame:
         return pd.DataFrame(columns=["alert_id", "routes", "active_start", "end_ts", "header"])
     a = alerts.copy()
     a = a[~a["planned"].astype(bool)]
-    kinds = [alert_kind(t, hd) for t, hd in zip(a["alert_type"], a["header"])]
-    a = a[[k == "delay" for k in kinds]]
+    # a boolean array, not a list: an empty list would select columns (every alert planned crashed here)
+    a = a[np.array([alert_kind(t, hd) == "delay" for t, hd in zip(a["alert_type"], a["header"])], dtype=bool)]
+    if a.empty:
+        return pd.DataFrame(columns=["alert_id", "routes", "active_start", "end_ts", "header"])
     a["end_ts"] = a["active_end"].fillna(a["updated_at"].fillna(a["active_start"]) + 3 * 3600)
     a["routes"] = a["routes"].map(lambda r: list(r) if isinstance(r, (list, tuple)) else ([] if r is None or (isinstance(r, float) and np.isnan(r)) else [str(r)]))
     return a[["alert_id", "routes", "active_start", "end_ts", "header"]].dropna(subset=["active_start"])
@@ -78,7 +80,9 @@ origin_terminals = terminals   # backwards-compatible name
 
 
 def hold_summary(holds: pd.DataFrame | None, alerts: pd.DataFrame | None, static: StaticGTFS | None,
-                 hold_sec: float = HOLD_SEC, long_sec: float = LONG_HOLD_SEC) -> dict:
+                 hold_sec: float = HOLD_SEC, long_sec: float = LONG_HOLD_SEC, top_stops: int | None = 25) -> dict:
+    """``top_stops``: how many stops ``by_stop`` lists (the worst first); None lists every stop with a hold, which is
+    what the published site needs (the app's hold risk reads ``by_stop`` for the platform the rider is on)."""
     empty = {"n": 0, "days": 0, "by_stop": [], "by_route": [], "by_hour": [0] * 24, "long": None, "longest": [], "n_terminal": 0}
     if holds is None or holds.empty:
         return empty
@@ -121,5 +125,5 @@ def hold_summary(holds: pd.DataFrame | None, alerts: pd.DataFrame | None, static
     else:
         longest = []
     return {"n": int(len(h)), "n_terminal": n_terminal, "days": days, "per_day": round(len(h) / days, 1), "hold_sec": hold_sec, "long_sec": long_sec,
-            "median_sec": round(float(h["dwell_sec"].median())), "by_stop": by_stop[:25], "by_route": by_route, "by_hour": by_hour,
+            "median_sec": round(float(h["dwell_sec"].median())), "by_stop": by_stop if top_stops is None else by_stop[:top_stops], "by_route": by_route, "by_hour": by_hour,
             "long": long_out, "longest": longest}

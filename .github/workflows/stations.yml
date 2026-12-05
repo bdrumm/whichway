@@ -1,0 +1,162 @@
+name: stations
+# Every platform, once a night. Per route-group shard: a station report and a propagation model per platform
+# (pipeline/stations.py) from the R2 mirror, pushed back to the bucket under reports/ and models/; then the catalog
+# (stations.json) the site's "Every platform" picker reads. docs/stations.md has the knobs and the budget.
+on:
+  schedule:
+    - cron: "25 7 * * *"          # 03:25 New York in summer, 02:25 in winter: after the engine's 05:12 UTC final pass of yesterday
+  workflow_dispatch:
+    inputs:
+      shard:
+        description: "One shard (123, 456, 7S, ace, bdfm, g, jz, l, nqrw, si) or all"
+        default: "all"
+      bootstrap:
+        description: "Bootstrap iterations per comparison (the hourly build uses 2000)"
+        default: "500"
+      days:
+        description: "Days of arrivals_all / dwells_all to analyse"
+        default: "45"
+
+concurrency:
+  group: stations
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+  R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+  R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+  R2_BUCKET: ${{ vars.R2_BUCKET }}
+  SOCRATA_APP_TOKEN: ${{ secrets.SOCRATA_APP_TOKEN }}
+  BOOTSTRAP: ${{ inputs.bootstrap || '500' }}
+  DAYS: ${{ inputs.days || '45' }}
+
+jobs:
+  context:
+    # Refreshes the Open Data context once for every shard (hourly ridership for every complex: the rider impact of
+    # the all-stations reports) and warms the mirror cache the shards restore.
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    outputs:
+      shards: ${{ steps.plan.outputs.shards }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: pip install -e ".[cloud]"
+      - id: plan
+        name: Which shards
+        env:
+          SHARD: ${{ inputs.shard || 'all' }}
+        run: |
+          if [ "$SHARD" != "all" ]; then echo "shards=[\"$SHARD\"]" >> "$GITHUB_OUTPUT"
+          else echo 'shards=["123","456","7S","ace","bdfm","g","jz","l","nqrw","si"]' >> "$GITHUB_OUTPUT"; fi
+      - name: Restore the R2 mirror (the newest run's copy)
+        uses: actions/cache@v4
+        with:
+          path: mirror
+          key: mirror-v1-${{ github.run_id }}
+          restore-keys: mirror-v1-
+      - run: python -m pipeline.mirror sync --dest mirror --days 45
+      - name: Static GTFS
+        uses: actions/cache@v4
+        with:
+          path: data/gtfs
+          key: gtfs-v1-${{ github.run_id }}
+          restore-keys: gtfs-v1-
+      - run: python -m pipeline.gtfs ensure --cache data/gtfs
+      - name: Open Data context, with hourly ridership for every station complex
+        run: python -m pipeline.context --data-dir mirror --ridership-all
+      - run: python -m pipeline.mirror push --src mirror --prefix context/
+
+  shard:
+    needs: context
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.context.outputs.shards) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: pip install -e ".[cloud]"
+      - name: Restore the R2 mirror
+        uses: actions/cache/restore@v4
+        with:
+          path: mirror
+          key: mirror-v1-${{ github.run_id }}
+          restore-keys: mirror-v1-
+      - run: python -m pipeline.mirror sync --dest mirror --days 45
+      - name: Static GTFS
+        uses: actions/cache/restore@v4
+        with:
+          path: data/gtfs
+          key: gtfs-v1-${{ github.run_id }}
+          restore-keys: gtfs-v1-
+      - id: gtfs
+        name: The schedule version covering the service date
+        run: |
+          zip=$(python -m pipeline.gtfs ensure --cache data/gtfs | tail -1)      # prints the path of the version covering the service date
+          echo "zip=$zip" >> "$GITHUB_OUTPUT"
+          echo "schedule: $zip"
+      - name: Analyse every platform of the shard
+        run: >
+          python -m pipeline.stations run --data-dir mirror --gtfs "${{ steps.gtfs.outputs.zip }}" --shard "${{ matrix.shard }}"
+          --out out --jobs 4 --bootstrap "$BOOTSTRAP" --days "$DAYS"
+      - name: Publish the reports and models
+        run: |
+          python -m pipeline.mirror push --src out --prefix reports/
+          python -m pipeline.mirror push --src out --prefix models/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: summary-${{ matrix.shard }}
+          path: out/summary_*.json
+          retention-days: 14
+
+  catalog:
+    # Folds whatever shards finished into stations.json; a failed shard keeps its platforms in the catalog as "missing".
+    needs: [context, shard]
+    if: ${{ always() && needs.context.result == 'success' && needs.shard.result != 'cancelled' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: pip install -e ".[cloud]"
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: summary-*
+          path: summaries
+          merge-multiple: true
+      - name: Static GTFS
+        uses: actions/cache/restore@v4
+        with:
+          path: data/gtfs
+          key: gtfs-v1-${{ github.run_id }}
+          restore-keys: gtfs-v1-
+      - id: gtfs
+        run: |
+          zip=$(python -m pipeline.gtfs ensure --cache data/gtfs | tail -1)      # prints the path of the version covering the service date
+          echo "zip=$zip" >> "$GITHUB_OUTPUT"
+      - name: Build the catalog
+        run: |
+          ls summaries
+          mkdir -p out
+          python -m pipeline.stations catalog --summaries summaries/summary_*.json --gtfs "${{ steps.gtfs.outputs.zip }}" --out out/stations.json
+      - run: python -m pipeline.mirror push --src out --key stations.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: stations-catalog
+          path: out/stations.json
+          retention-days: 14

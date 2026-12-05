@@ -1,0 +1,6236 @@
+{
+"moments": [
+{
+"name": "quiet",
+"now": 1788949200.0,
+"feed": {
+"4": {
+"lateness_sec": 20.0,
+"n_trains": 6,
+"n_held": 0
+},
+"6": {
+"lateness_sec": -39.5,
+"n_trains": 8,
+"n_held": 0
+}
+},
+"live": {
+"generated_at": "2026-09-09T06:20:00-04:00",
+"generated_ts": 1788949200.0,
+"feeds": [
+"1234567S"
+],
+"trains_total": 14,
+"trains_scheduled_not_started": 18,
+"trains_matched": 14,
+"summary": {
+"good": 2,
+"degraded": 0,
+"disrupted": 2
+},
+"routes": [
+{
+"route_id": "4",
+"direction": "N",
+"trains": 3,
+"scheduled_not_started": 4,
+"matched": 3,
+"median_lateness_sec": 58.0,
+"p90_lateness_sec": 107.60000000000001,
+"worst_practical_sec": 57.0,
+"median_practical_sec": -30.0,
+"n_practical": 2,
+"positions": {
+"n": 3,
+"holding": 0,
+"stalled": 0,
+"feed_optimistic": 0,
+"stalled_trains": [],
+"holding_trains": []
+},
+"sched_headway_sec": 480.0,
+"max_gap_sec": 606.0,
+"max_gap_ratio": 1.2625,
+"max_gap_stop": "629N",
+"max_gap_stop_name": "59 St",
+"max_gap_at_ts": 1788950147.0,
+"bunching_share": 0.0,
+"unplanned_alerts": 0,
+"alert_headers": [],
+"status": "good"
+},
+{
+"route_id": "4",
+"direction": "S",
+"trains": 3,
+"scheduled_not_started": 4,
+"matched": 3,
+"median_lateness_sec": -16.0,
+"p90_lateness_sec": 29.6,
+"worst_practical_sec": 171.0,
+"median_practical_sec": 70.0,
+"n_practical": 2,
+"positions": {
+"n": 3,
+"holding": 0,
+"stalled": 0,
+"feed_optimistic": 0,
+"stalled_trains": [],
+"holding_trains": []
+},
+"sched_headway_sec": 480.0,
+"max_gap_sec": 651.0,
+"max_gap_ratio": 1.35625,
+"max_gap_stop": "640S",
+"max_gap_stop_name": "Brooklyn Bridge-City Hall",
+"max_gap_at_ts": 1788949880.0,
+"bunching_share": 0.0,
+"unplanned_alerts": 0,
+"alert_headers": [],
+"status": "good"
+},
+{
+"route_id": "6",
+"direction": "N",
+"trains": 4,
+"scheduled_not_started": 5,
+"matched": 4,
+"median_lateness_sec": 100.5,
+"p90_lateness_sec": 111.4,
+"worst_practical_sec": -23.0,
+"median_practical_sec": -45.0,
+"n_practical": 3,
+"positions": {
+"n": 4,
+"holding": 0,
+"stalled": 0,
+"feed_optimistic": 0,
+"stalled_trains": [],
+"holding_trains": []
+},
+"sched_headway_sec": 360.0,
+"max_gap_sec": 464.0,
+"max_gap_ratio": 1.288888888888889,
+"max_gap_stop": "628N",
+"max_gap_stop_name": "68 St-Hunter College",
+"max_gap_at_ts": 1788950284.0,
+"bunching_share": 0.029411764705882353,
+"unplanned_alerts": 1,
+"alert_headers": [
+"[6] trains are running with delays in both directions while we address a switch problem at Pelham Bay Park."
+],
+"status": "disrupted"
+},
+{
+"route_id": "6",
+"direction": "S",
+"trains": 4,
+"scheduled_not_started": 5,
+"matched": 4,
+"median_lateness_sec": 0.0,
+"p90_lateness_sec": 41.30000000000001,
+"worst_practical_sec": 108.0,
+"median_practical_sec": -34.0,
+"n_practical": 3,
+"positions": {
+"n": 4,
+"holding": 0,
+"stalled": 0,
+"feed_optimistic": 0,
+"stalled_trains": [],
+"holding_trains": []
+},
+"sched_headway_sec": 360.0,
+"max_gap_sec": 593.0,
+"max_gap_ratio": 1.6472222222222221,
+"max_gap_stop": "633S",
+"max_gap_stop_name": "28 St",
+"max_gap_at_ts": 1788950348.0,
+"bunching_share": 0.0,
+"unplanned_alerts": 1,
+"alert_headers": [
+"[6] trains are running with delays in both directions while we address a switch problem at Pelham Bay Park."
+],
+"status": "disrupted"
+}
+],
+"alerts": [
+{
+"alert_id": "lmm:alert:old",
+"alert_type": "Delays",
+"cause_category": "switch",
+"routes": [
+"6"
+],
+"header": "[6] trains are running with delays in both directions while we address a switch problem at Pelham Bay Park.",
+"active_start": 1788940353.0
+},
+{
+"alert_id": "lmm:alert:noperiod",
+"alert_type": "Delays",
+"cause_category": "rolling_stock",
+"routes": [
+"A",
+"C"
+],
+"header": "[A] trains are running with delays because of a train with mechanical problems near Jay St-MetroTech.",
+"active_start": null
+}
+],
+"track_changes": [],
+"incidents_developing": [],
+"positions": {
+"n_with_position": 14,
+"holding": 0,
+"stalled": 0,
+"feed_optimistic": 0
+}
+},
+"current": [
+{
+"alert_id": "lmm:alert:old",
+"alert_type": "Delays",
+"planned": false,
+"kind": "delay",
+"cause_category": "switch",
+"active_start": 1788940353.0,
+"active_end": null,
+"created_at": 1788940353.0,
+"updated_at": 1788956553.0,
+"routes": [
+"6"
+],
+"header": "[6] trains are running with delays in both directions while we address a switch problem at Pelham Bay Park.",
+"active_now": true
+},
+{
+"alert_id": "lmm:alert:noperiod",
+"alert_type": "Delays",
+"planned": false,
+"kind": "delay",
+"cause_category": "rolling_stock",
+"active_start": null,
+"active_end": null,
+"created_at": 1788957453.0,
+"updated_at": 1788957453.0,
+"routes": [
+"A",
+"C"
+],
+"header": "[A] trains are running with delays because of a train with mechanical problems near Jay St-MetroTech.",
+"active_now": true
+},
+{
+"alert_id": "lmm:alert:si",
+"alert_type": "Delays",
+"planned": false,
+"kind": "delay",
+"cause_category": "signal",
+"active_start": 1788957753.0,
+"active_end": null,
+"created_at": 1788957753.0,
+"updated_at": 1788957753.0,
+"routes": [
+"SI"
+],
+"header": "[SIR] trains are running with delays because of signal problems at Great Kills.",
+"active_now": false
+},
+{
+"alert_id": "lmm:alert:1788956853",
+"alert_type": "Delays",
+"planned": false,
+"kind": "delay",
+"cause_category": "signal",
+"active_start": 1788957033.0,
+"active_end": 1788959616.0,
+"created_at": 1788957033.0,
+"updated_at": 1788959316.0,
+"routes": [
+"6"
+],
+"header": "Northbound 6 trains are running with delays because of signal problems at 28 St.",
+"active_now": false
+},
+{
+"alert_id": "lmm:alert:bound",
+"alert_type": "Delays",
+"planned": false,
+"kind": "delay",
+"cause_category": "police",
+"active_start": 1788956853.0,
+"active_end": null,
+"created_at": 1788956853.0,
+"updated_at": 1788957753.0,
+"routes": [
+"6"
+],
+"header": "Southbound [6] trains are running with delays after NYPD responded to an investigation at 23 St.",
+"active_now": false
+},
+{
+"alert_id": "lmm:alert:ended",
+"alert_type": "Delays",
+"planned": false,
+"kind": "delay",
+"cause_category": "medical",
+"active_start": 1788955353.0,
+"active_end": 1788958053.0,
+"created_at": 1788955353.0,
+"updated_at": 1788957153.0,
+"routes": [
+"4"
+],
+"header": "Downtown [4] trains are running with delays because of a medical call at 59 St.",
+"active_now": false
+},
+{
+"alert_id": "lmm:alert:gone",
+"alert_type": "Delays",
+"planned": false,
+"kind": "delay",
+"cause_category": "obstruction",
+"active_start": 1788850353.0,
+"active_end": 1788864753.0,
+"created_at": 1788850353.0,
+"updated_at": 1788861153.0,
+"routes": [
+"4"
+],
+"header": "[4] trains are running with delays because of an obstruction at 59 St.",
+"active_now": false
+},
+{
+"alert_id": "lmm:planned:work",
+"alert_type": "Planned - Local to Express",
+"planned": true,
+"kind": "planned",
+"cause_category": "planned_work",
+"active_start": 1788951153.0,
+"active_end": 1788965553.0,
+"created_at": 1788699153.0,
+"updated_at": 1788951153.0,
+"routes": [
+"4"
+],
+"header": "Planned work: [4] trains run express in both directions",
+"active_now": false
+},
+{
+"alert_id": "lmm:alert:notice",
+"alert_type": "Station Notice",
+"planned": false,
+"kind": "notice",
+"cause_category": "unknown",
+"active_start": 1788954753.0,
+"active_end": null,
+"created_at": 1788954753.0,
+"updated_at": 1788954753.0,
+"routes": [
+"4",
+"6"
+],
+"header": "Elevator out of service at Grand Central-42 St",
+"active_now": false
+}
+],
+"assessed": [
+{
+"alert_id": "lmm:alert:noperiod",
+"routes": [
+"A",
+"C"
+],
+"cause": "rolling_stock",
+"kind": "delay",
+"station": "Jay St-MetroTech",
+"direction": "unknown",
+"where": "Jay St-MetroTech \u00b7 A/C",
+"posted_ts": 1788957453.0,
+"age_min": 0.0,
+"stated_end_ts": null,
+"p_clear_15": 0.204,
+"p_clear_30": 0.37,
+"p_clear_60": 0.603,
+"expected_remaining_min": 64.8,
+"basis": "line A",
+"feed": {
+"seen": false,
+"lateness_sec": 0,
+"n_trains": 0,
+"n_held": 0
+},
+"stale_score": 0.37,
+"status": "fresh",
+"text": "a train problem on the A/C at Jay St-MetroTech \u00b7 posted 8:37 (0 min ago) \u00b7 37% gone within 30 min \u2192 fresh",
+"phase": "starting",
+"active": true,
+"priority": 1,
+"p_gone_30_phase": 0.49,
+"interpretation": "starting \u00b7 posted 0 min ago, nothing in the feed on the A/C yet; alerts that register do so within 20 min",
+"trajectory": {
+"excess_now_sec": null,
+"peak_excess_sec": 0,
+"recovered_min": null,
+"seen": false,
+"local": false,
+"bins": []
+}
+},
+{
+"alert_id": "lmm:alert:old",
+"routes": [
+"6"
+],
+"cause": "switch",
+"kind": "delay",
+"station": "Pelham Bay Park",
+"direction": "both",
+"where": "Pelham Bay Park \u00b7 6 both ways",
+"posted_ts": 1788940353.0,
+"age_min": 147.4,
+"stated_end_ts": null,
+"p_clear_15": 0.159,
+"p_clear_30": 0.293,
+"p_clear_60": 0.5,
+"expected_remaining_min": 79.1,
+"basis": "line 6",
+"feed": {
+"seen": true,
+"lateness_sec": -40,
+"n_trains": 8,
+"n_held": 0
+},
+"stale_score": 0.58,
+"status": "likely stale",
+"text": "a switch problem on the 6 at Pelham Bay Park \u00b7 posted 3:52 (147 min ago) \u00b7 29% gone within 30 min \u00b7 trains at normal spacing now \u2192 likely stale",
+"phase": "unconfirmed",
+"active": false,
+"priority": 3,
+"p_gone_30_phase": 0.47,
+"interpretation": "no sign in the feed \u00b7 nothing in the feed on the 6 147 min after posting \u00b7 47% of such alerts gone within 30 min",
+"trajectory": {
+"excess_now_sec": -40,
+"peak_excess_sec": 0,
+"recovered_min": null,
+"seen": false,
+"local": false,
+"bins": []
+}
+}
+]
+},
+{
+"name": "fresh",
+"now": 1788957393.6875515,
+"feed": {
+"4": {
+"lateness_sec": -28.5,
+"n_trains": 8,
+"n_held": 0
+},
+"6": {
+"lateness_sec": -31.0,
+"n_trains": 14,
+"n_held": 0
+}
+},
+"live": {
+"generated_at": "2026-09-09T08:36:33.687551-04:00",
+"generated_ts": 1788957393.6875515,
+"feeds": [
+"1234567S"
+],
+"trains_total": 22,
+"trains_scheduled_not_started": 26,
+"trains_matched": 22,
+"summary": {
+"good": 0,
+"degraded": 0,
+"disrupted": 4
+},
+"routes": [
+{
+"route_id": "4",
+"direction": "N",
+"trains": 4,
+"scheduled_not_started": 6,
+"matched": 4,
+"median_lateness_sec": 62.0,
+"p90_lateness_sec": 111.30000000000001,
+"worst_practical_sec": 134.0,
+"median_practical_sec": -34.0,
+"n_practical": 3,
+"positions": {
+"n": 4,
+"holding": 0,
+"stalled": 0,
+"feed_optimistic": 0,
+"stalled_trains": [],
+"holding_trains": []
+},
+"sched_headway_sec": 300.0,
+"max_gap_sec": 548.0,
+"max_gap_ratio": 1.8266666666666667,
+"max_gap_stop": "629N",
+"max_gap_stop_name": "59 St",
+"max_gap_at_ts": 1788958412.0,
+"bunching_share": 0.13333333333333333,
+"unplanned_alerts": 1,
+"alert_headers": [
+"Downtown [4] trains are running with delays because of a medical call at 59 St."
+],
+"status": "disrupted"
+},
+{
+"route_id": "4",
+"direction": "S",
+"trains": 4,
+"scheduled_not_started": 6,
+"matched": 4,
+"median_lateness_sec": 79.5,
+"p90_lateness_sec": 95.0,
+"worst_practical_sec": 76.0,
+"median_practical_sec": -23.0,
+"n_practical": 3,
+"positions": {
+"n": 4,
+"holding": 0,
+"stalled": 0,
+"feed_optimistic": 0,
+"stalled_trains": [],
+"holding_trains": []
+},
+"sched_headway_sec": 300.0,
+"max_gap_sec": 421.0,
+"max_gap_ratio": 1.4033333333333333,
+"max_gap_stop": "629S",
+"max_gap_stop_name": "59 St",
+"max_gap_at_ts": 1788958172.0,
+"bunching_share": 0.07142857142857142,
+"unplanned_alerts": 1,
+"alert_headers": [
+"Downtown [4] trains are running with delays because of a medical call at 59 St."
+],
+"status": "disrupted"
+},
+{
+"route_id": "6",
+"direction": "N",
+"trains": 7,
+"scheduled_not_started": 7,
+"matched": 7,
+"median_lateness_sec": 108.0,
+"p90_lateness_sec": 391.20000000000005,
+"worst_practical_sec": 209.0,
+"median_practical_sec": -32.0,
+"n_practical": 6,
+"positions": {
+"n": 7,
+"holding": 0,
+"stalled": 0,
+"feed_optimistic": 0,
+"stalled_trains": [],
+"holding_trains": []
+},
+"sched_headway_sec": 240.0,
+"max_gap_sec": 503.0,
+"max_gap_ratio": 2.095833333333333,
+"max_gap_stop": "628N",
+"max_gap_stop_name": "68 St-Hunter College",
+"max_gap_at_ts": 1788958285.0,
+"bunching_share": 0.21153846153846154,
+"unplanned_alerts": 3,
+"alert_headers": [
+"Northbound 6 trains are running with delays because of signal problems at 28 St.",
+"[6] trains are running with delays in both directions while we address a switch problem at Pelham Bay Park.",
+"Southbound [6] trains are running with delays after NYPD responded to an investigation at 23 St."
+],
+"status": "disrupted"
+},
+{
+"route_id": "6",
+"direction": "S",
+"trains": 7,
+"scheduled_not_started": 7,
+"matched": 7,
+"median_lateness_sec": 33.687551498413086,
+"p90_lateness_sec": 103.80000000000001,
+"worst_practical_sec": 75.0,
+"median_practical_sec": -30.0,
+"n_practical": 6,
+"positions": {
+"n": 7,
+"holding": 0,
+"stalled": 0,
+"feed_optimistic": 0,
+"stalled_trains": [],
+"holding_trains": []
+},
+"sched_headway_sec": 240.0,
+"max_gap_sec": 508.0,
+"max_gap_ratio": 2.1166666666666667,
+"max_gap_stop": "627S",
+"max_gap_stop_name": "77 St",
+"max_gap_at_ts": 1788958484.0,
+"bunching_share": 0.0,
+"unplanned_alerts": 3,
+"alert_headers": [
+"Northbound 6 trains are running with delays because of signal problems at 28 St.",
+"[6] trains are running with delays in both directions while we address a switch problem at Pelham Bay Park.",
+"Southbound [6] trains are running with delays after NYPD responded to an investigation at 23 St."
+],
+"status": "disrupted"
+}
+],
+"alerts": [
+{
+"alert_id": "lmm:alert:1788956853",
+"alert_type": "Delays",
+"cause_category": "signal",
+"routes": [
+"6"
+],
+"header": "Northbound 6 trains are running with delays because of signal problems at 28 St.",
+"active_start": 1788957033.0
+},
+{
+"alert_id": "lmm:alert:ended",
+"alert_type": "Delays",
+"cause_category": "medical",
+"routes": [
+"4"
+],
+"header": "Downtown [4] trains are running with delays because of a medical call at 59 St.",
+"active_start": 1788955353.0
+},
+{
+"alert_id": "lmm:alert:old",
+"alert_type": "Delays",
+"cause_category": "switch",
+"routes": [
+"6"
+],
+"header": "[6] trains are running with delays in both directions while we address a switch problem at Pelham Bay Park.",
+"active_start": 1788940353.0
+},
+{
+"alert_id": "lmm:alert:bound",
+"alert_type": "Delays",
+"cause_category": "police",
+"routes": [
+"6"
+],
+"header": "Southbound [6] trains are running with delays after NYPD responded to an investigation at 23 St.",
+"active_start": 1788956853.0
+},
+{
+"alert_id": "lmm:alert:noperiod",
+"alert_type": "Delays",
+"cause_category": "rolling_stock",
+"routes": [
+"A",
+"C"
+],
+"header": "[A] trains are running with delays because of a train with mechanical problems near Jay St-MetroTech.",
+"active_start": null
+}
+],
+"track_changes": [],
+"incidents_developing": [],
+"positions": {
+"n_with_position": 22,
+"holding": 0,
+"stalled": 0,
+"feed_optimistic": 0
+}
+},
+"current": [
+{
+"alert_id": "lmm:alert:1788956853",
+"alert_type": "Delays",
+"planned": false,
+"kind": "delay",
+"cause_category": "signal",
+"active_start": 1788957033.0,
+"active_end": 1788959616.0,
+"created_at": 1788957033.0,
+"updated_at": 1788959316.0,
+"routes": [
+"6"
+],
+"header": "Northbound 6 trains are running with delays because of signal problems at 28 St.",
+"active_now": true
+},
+{
+"alert_id": "lmm:alert:bound",
+"alert_type": "Delays",
+"planned": false,
+"kind": "delay",
+"cause_category": "police",
+"active_start": 1788956853.0,
+"active_end": null,
+"created_at": 1788956853.0,
+"updated_at": 1788957753.0,
+"routes": [
+"6"
+],
+"header": "Southbound [6] trains are running with delays after NYPD responded to an investigation at 23 St.",
+"active_now": true
+},
+{
+"alert_id": "lmm:alert:ended",
+"alert_type": "Delays",
+"planned": false,
+"kind": "delay",
+"cause_category": "medical",
+"active_start": 1788955353.0,
+"active_end": 1788958053.0,
+"created_at": 1788955353.0,
+"updated_at": 1788957153.0,
+"routes": [
+"4"
+],
+"header": "Downtown [4] trains are running with delays because of a medical call at 59 St.",
+"active_now": true
+},
+{
+"alert_id": "lmm:alert:old",
+"alert_type": "Delays",
+"planned": false,
+"kind": "delay",
+"cause_category": "switch",
+"active_start": 1788940353.0,
+"active_end": null,
+"created_at": 1788940353.0,
+"updated_at": 1788956553.0,
+"routes": [
+"6"
+],
+"header": "[6] trains are running with delays in both directions while we address a switch problem at Pelham Bay Park.",
+"active_now": true
+},
+{
+"alert_id": "lmm:alert:noperiod",
+"alert_type": "Delays",
+"planned": false,
+"kind": "delay",
+"cause_category": "rolling_stock",
+"active_start": null,
+"active_end": null,
+"created_at": 1788957453.0,
+"updated_at": 1788957453.0,
+"routes": [
+"A",
+"C"
+],
+"header": "[A] trains are running with delays because of a train with mechanical problems near Jay St-MetroTech.",
+"active_now": true
+},
+{
+"alert_id": "lmm:planned:work",
+"alert_type": "Planned - Local to Express",
+"planned": true,
+"kind": "planned",
+"cause_category": "planned_work",
+"active_start": 1788951153.0,
+"active_end": 1788965553.0,
+"created_at": 1788699153.0,
+"updated_at": 1788951153.0,
+"routes": [
+"4"
+],
+"header": "Planned work: [4] trains run express in both directions",
+"active_now": true
+},
+{
+"alert_id": "lmm:alert:notice",
+"alert_type": "Station Notice",
+"planned": false,
+"kind": "notice",
+"cause_category": "unknown",
+"active_start": 1788954753.0,
+"active_end": null,
+"created_at": 1788954753.0,
+"updated_at": 1788954753.0,
+"routes": [
+"4",
+"6"
+],
+"header": "Elevator out of service at Grand Central-42 St",
+"active_now": true
+},
+{
+"alert_id": "lmm:alert:si",
+"alert_type": "Delays",
+"planned": false,
+"kind": "delay",
+"cause_category": "signal",
+"active_start": 1788957753.0,
+"active_end": null,
+"created_at": 1788957753.0,
+"updated_at": 1788957753.0,
+"routes": [
+"SI"
+],
+"header": "[SIR] trains are running with delays because of signal problems at Great Kills.",
+"active_now": false
+}
+],
+"assessed": [
+{
+"alert_id": "lmm:alert:noperiod",
+"routes": [
+"A",
+"C"
+],
+"cause": "rolling_stock",
+"kind": "delay",
+"station": "Jay St-MetroTech",
+"direction": "unknown",
+"where": "Jay St-MetroTech \u00b7 A/C",
+"posted_ts": 1788957453.0,
+"age_min": 0.0,
+"stated_end_ts": null,
+"p_clear_15": 0.204,
+"p_clear_30": 0.37,
+"p_clear_60": 0.603,
+"expected_remaining_min": 64.8,
+"basis": "line A",
+"feed": {
+"seen": false,
+"lateness_sec": 0,
+"n_trains": 0,
+"n_held": 0
+},
+"stale_score": 0.37,
+"status": "fresh",
+"text": "a train problem on the A/C at Jay St-MetroTech \u00b7 posted 8:37 (0 min ago) \u00b7 37% gone within 30 min \u2192 fresh",
+"phase": "starting",
+"active": true,
+"priority": 1,
+"p_gone_30_phase": 0.49,
+"interpretation": "starting \u00b7 posted 0 min ago, nothing in the feed on the A/C yet; alerts that register do so within 20 min",
+"trajectory": {
+"excess_now_sec": null,
+"peak_excess_sec": 0,
+"recovered_min": null,
+"seen": false,
+"local": false,
+"bins": []
+}
+},
+{
+"alert_id": "lmm:alert:1788956853",
+"routes": [
+"6"
+],
+"cause": "signal",
+"kind": "delay",
+"station": "28 St",
+"direction": "N",
+"where": "28 St \u00b7 6 uptown",
+"posted_ts": 1788957033.0,
+"age_min": 6.0,
+"stated_end_ts": 1788959616.0,
+"p_clear_15": 0.0,
+"p_clear_30": 0.0,
+"p_clear_60": 0.255,
+"expected_remaining_min": 90.5,
+"basis": "cause signal",
+"feed": {
+"seen": true,
+"lateness_sec": -31,
+"n_trains": 14,
+"n_held": 0
+},
+"stale_score": 0.0,
+"status": "fresh",
+"text": "signal problems on the 6 at 28 St \u00b7 posted 8:30 (6 min ago) \u00b7 MTA's end 9:13 \u00b7 0% gone within 30 min \u00b7 trains at normal spacing now \u2192 fresh",
+"phase": "starting",
+"active": true,
+"priority": 1,
+"p_gone_30_phase": 0.49,
+"interpretation": "starting \u00b7 posted 6 min ago, nothing in the feed on the 6 yet; alerts that register do so within 20 min",
+"trajectory": {
+"excess_now_sec": -31,
+"peak_excess_sec": 0,
+"recovered_min": null,
+"seen": false,
+"local": false,
+"bins": []
+}
+},
+{
+"alert_id": "lmm:alert:bound",
+"routes": [
+"6"
+],
+"cause": "police",
+"kind": "delay",
+"station": "23 St",
+"direction": "S",
+"where": "23 St \u00b7 6 downtown",
+"posted_ts": 1788956853.0,
+"age_min": 9.0,
+"stated_end_ts": null,
+"p_clear_15": 0.158,
+"p_clear_30": 0.293,
+"p_clear_60": 0.5,
+"expected_remaining_min": 85.1,
+"basis": "line 6",
+"feed": {
+"seen": true,
+"lateness_sec": -31,
+"n_trains": 14,
+"n_held": 0
+},
+"stale_score": 0.293,
+"status": "fresh",
+"text": "police activity on the 6 at 23 St \u00b7 posted 8:27 (9 min ago) \u00b7 29% gone within 30 min \u00b7 trains at normal spacing now \u2192 fresh",
+"phase": "starting",
+"active": true,
+"priority": 1,
+"p_gone_30_phase": 0.49,
+"interpretation": "starting \u00b7 posted 9 min ago, nothing in the feed on the 6 yet; alerts that register do so within 20 min",
+"trajectory": {
+"excess_now_sec": -31,
+"peak_excess_sec": 0,
+"recovered_min": null,
+"seen": false,
+"local": false,
+"bins": []
+}
+},
+{
+"alert_id": "lmm:alert:ended",
+"routes": [
+"4"
+],
+"cause": "medical",
+"kind": "delay",
+"station": "59 St",
+"direction": "S",
+"where": "59 St \u00b7 4 downtown",
+"posted_ts": 1788955353.0,
+"age_min": 34.0,
+"stated_end_ts": 1788958053.0,
+"p_clear_15": 0.117,
+"p_clear_30": 0.48,
+"p_clear_60": 0.816,
+"expected_remaining_min": 40.1,
+"basis": "all alerts",
+"feed": {
+"seen": true,
+"lateness_sec": -28,
+"n_trains": 8,
+"n_held": 0
+},
+"stale_score": 0.48,
+"status": "aging",
+"text": "a medical call on the 4 at 59 St \u00b7 posted 8:02 (34 min ago) \u00b7 MTA's end 8:47 \u00b7 48% gone within 30 min \u00b7 trains at normal spacing now \u2192 aging",
+"phase": "unconfirmed",
+"active": false,
+"priority": 3,
+"p_gone_30_phase": 0.47,
+"interpretation": "no sign in the feed \u00b7 nothing in the feed on the 4 34 min after posting \u00b7 47% of such alerts gone within 30 min",
+"trajectory": {
+"excess_now_sec": -28,
+"peak_excess_sec": 0,
+"recovered_min": null,
+"seen": false,
+"local": false,
+"bins": []
+}
+},
+{
+"alert_id": "lmm:alert:old",
+"routes": [
+"6"
+],
+"cause": "switch",
+"kind": "delay",
+"station": "Pelham Bay Park",
+"direction": "both",
+"where": "Pelham Bay Park \u00b7 6 both ways",
+"posted_ts": 1788940353.0,
+"age_min": 284.0,
+"stated_end_ts": null,
+"p_clear_15": 0.162,
+"p_clear_30": 0.294,
+"p_clear_60": 0.501,
+"expected_remaining_min": 50.1,
+"basis": "line 6",
+"feed": {
+"seen": true,
+"lateness_sec": -31,
+"n_trains": 14,
+"n_held": 0
+},
+"stale_score": 0.58,
+"status": "standing",
+"text": "a switch problem on the 6 at Pelham Bay Park \u00b7 posted 3:52 (284 min ago) \u00b7 29% gone within 30 min \u00b7 trains at normal spacing now \u2192 standing",
+"phase": "stale",
+"active": false,
+"priority": 4,
+"p_gone_30_phase": 0.41,
+"interpretation": "stale \u00b7 posted 5 h ago with nothing in the feed on the 6 since \u00b7 41% of such alerts gone within 30 min",
+"trajectory": {
+"excess_now_sec": -31,
+"peak_excess_sec": 0,
+"recovered_min": null,
+"seen": false,
+"local": false,
+"bins": []
+}
+}
+]
+},
+{
+"name": "in-effect",
+"now": 1788958353.6875515,
+"feed": {
+"4": {
+"lateness_sec": 6.0,
+"n_trains": 8,
+"n_held": 0
+},
+"6": {
+"lateness_sec": 3.71875,
+"n_trains": 16,
+"n_held": 1
+}
+},
+"live": {
+"generated_at": "2026-09-09T08:52:33.687551-04:00",
+"generated_ts": 1788958353.6875515,
+"feeds": [
+"1234567S"
+],
+"trains_total": 24,
+"trains_scheduled_not_started": 26,
+"trains_matched": 24,
+"summary": {
+"good": 1,
+"degraded": 1,
+"disrupted": 2
+},
+"routes": [
+{
+"route_id": "4",
+"direction": "N",
+"trains": 4,
+"scheduled_not_started": 6,
+"matched": 4,
+"median_lateness_sec": 41.5,
+"p90_lateness_sec": 86.2,
+"worst_practical_sec": 103.0,
+"median_practical_sec": 23.0,
+"n_practical": 3,
+"positions": {
+"n": 4,
+"holding": 0,
+"stalled": 0,
+"feed_optimistic": 0,
+"stalled_trains": [],
+"holding_trains": []
+},
+"sched_headway_sec": 300.0,
+"max_gap_sec": 468.0,
+"max_gap_ratio": 1.56,
+"max_gap_stop": "640N",
+"max_gap_stop_name": "Brooklyn Bridge-City Hall",
+"max_gap_at_ts": 1788959449.0,
+"bunching_share": 0.0,
+"unplanned_alerts": 0,
+"alert_headers": [],
+"status": "good"
+},
+{
+"route_id": "4",
+"direction": "S",
+"trains": 4,
+"scheduled_not_started": 6,
+"matched": 4,
+"median_lateness_sec": 55.0,
+"p90_lateness_sec": 62.0,
+"worst_practical_sec": 16.0,
+"median_practical_sec": -11.0,
+"n_practical": 3,
+"positions": {
+"n": 4,
+"holding": 0,
+"stalled": 0,
+"feed_optimistic": 0,
+"stalled_trains": [],
+"holding_trains": []
+},
+"sched_headway_sec": 300.0,
+"max_gap_sec": 515.0,
+"max_gap_ratio": 1.7166666666666666,
+"max_gap_stop": "627S",
+"max_gap_stop_name": "77 St",
+"max_gap_at_ts": 1788959536.0,
+"bunching_share": 0.0,
+"unplanned_alerts": 0,
+"alert_headers": [],
+"status": "degraded"
+},
+{
+"route_id": "6",
+"direction": "N",
+"trains": 9,
+"scheduled_not_started": 7,
+"matched": 9,
+"median_lateness_sec": 195.0,
+"p90_lateness_sec": 404.20000000000005,
+"worst_practical_sec": 179.0,
+"median_practical_sec": 21.0,
+"n_practical": 8,
+"positions": {
+"n": 9,
+"holding": 0,
+"stalled": 1,
+"feed_optimistic": 0,
+"stalled_trains": [
+{
+"trip_id": "051200_6..N01R",
+"train_id": null,
+"toward": "33 St",
+"since_sec": 292.6875514984131,
+"expected_run_sec": 120.0
+}
+],
+"holding_trains": []
+},
+"sched_headway_sec": 240.0,
+"max_gap_sec": 449.0,
+"max_gap_ratio": 1.8708333333333333,
+"max_gap_stop": "629N",
+"max_gap_stop_name": "59 St",
+"max_gap_at_ts": 1788959485.0,
+"bunching_share": 0.15789473684210525,
+"unplanned_alerts": 3,
+"alert_headers": [
+"Northbound 6 trains are running with delays because of signal problems at 28 St.",
+"[6] trains are running with delays in both directions while we address a switch problem at Pelham Bay Park.",
+"Southbound [6] trains are running with delays after NYPD responded to an investigation at 23 St."
+],
+"status": "disrupted"
+},
+{
+"route_id": "6",
+"direction": "S",
+"trains": 7,
+"scheduled_not_started": 7,
+"matched": 7,
+"median_lateness_sec": 43.0,
+"p90_lateness_sec": 93.4,
+"worst_practical_sec": 60.0,
+"median_practical_sec": -18.5,
+"n_practical": 6,
+"positions": {
+"n": 7,
+"holding": 0,
+"stalled": 0,
+"feed_optimistic": 0,
+"stalled_trains": [],
+"holding_trains": []
+},
+"sched_headway_sec": 240.0,
+"max_gap_sec": 424.0,
+"max_gap_ratio": 1.7666666666666666,
+"max_gap_stop": "631S",
+"max_gap_stop_name": "Grand Central-42 St",
+"max_gap_at_ts": 1788959400.0,
+"bunching_share": 0.037037037037037035,
+"unplanned_alerts": 3,
+"alert_headers": [
+"Northbound 6 trains are running with delays because of signal problems at 28 St.",
+"[6] trains are running with delays in both directions while we address a switch problem at Pelham Bay Park.",
+"Southbound [6] trains are running with delays after NYPD responded to an investigation at 23 St."
+],
+"status": "disrupted"
+}
+],
+"alerts": [
+{
+"alert_id": "lmm:alert:1788956853",
+"alert_type": "Delays",
+"cause_category": "signal",
+"routes": [
+"6"
+],
+"header": "Northbound 6 trains are running with delays because of signal problems at 28 St.",
+"active_start": 1788957033.0
+},
+{
+"alert_id": "lmm:alert:si",
+"alert_type": "Delays",
+"cause_category": "signal",
+"routes": [
+"SI"
+],
+"header": "[SIR] trains are running with delays because of signal problems at Great Kills.",
+"active_start": 1788957753.0
+},
+{
+"alert_id": "lmm:alert:old",
+"alert_type": "Delays",
+"cause_category": "switch",
+"routes": [
+"6"
+],
+"header": "[6] trains are running with delays in both directions while we address a switch problem at Pelham Bay Park.",
+"active_start": 1788940353.0
+},
+{
+"alert_id": "lmm:alert:bound",
+"alert_type": "Delays",
+"cause_category": "police",
+"routes": [
+"6"
+],
+"header": "Southbound [6] trains are running with delays after NYPD responded to an investigation at 23 St.",
+"active_start": 1788956853.0
+},
+{
+"alert_id": "lmm:alert:noperiod",
+"alert_type": "Delays",
+"cause_category": "rolling_stock",
+"routes": [
+"A",
+"C"
+],
+"header": "[A] trains are running with delays because of a train with mechanical problems near Jay St-MetroTech.",
+"active_start": null
+}
+],
+"track_changes": [],
+"incidents_developing": [
+{
+"kind": "stalled",
+"route_id": "6",
+"direction": "N",
+"trip_id": "051200_6..N01R",
+"train_id": null,
+"to_stop": "632N",
+"to_name": "33 St",
+"n_trains": 1,
+"n_slow": 1,
+"mean_loss_sec": 172.6875514984131,
+"first_seen_ts": 1788958061.0,
+"last_seen_ts": 1788958353.6875515,
+"alerted": true,
+"text": "6 northbound train 051200_6..N01R has been between the previous stop and 33 St for 5 min (scheduled run 2 min)"
+}
+],
+"positions": {
+"n_with_position": 24,
+"holding": 0,
+"stalled": 1,
+"feed_optimistic": 0
+}
+},
+"current": [
+{
+"alert_id": "lmm:alert:si",
+"alert_type": "Delays",
+"planned": false,
+"kind": "delay",
+"cause_category": "signal",
+"active_start": 1788957753.0,
+"active_end": null,
+"created_at": 1788957753.0,
+"updated_at": 1788957753.0,
+"routes": [
+"SI"
+],
+"header": "[SIR] trains are running with delays because of signal problems at Great Kills.",
+"active_now": true
+},
+{
+"alert_id": "lmm:alert:1788956853",
+"alert_type": "Delays",
+"planned": false,
+"kind": "delay",
+"cause_category": "signal",
+"active_start": 1788957033.0,
+"active_end": 1788959616.0,
+"created_at": 1788957033.0,
+"updated_at": 1788959316.0,
+"routes": [
+"6"
+],
+"header": "Northbound 6 trains are running with delays because of signal problems at 28 St.",
+"active_now": true
+},
+{
+"alert_id": "lmm:alert:bound",
+"alert_type": "Delays",
+"planned": false,
+"kind": "delay",
+"cause_category": "police",
+"active_start": 1788956853.0,
+"active_end": null,
+"created_at": 1788956853.0,
+"updated_at": 1788957753.0,
+"routes": [
+"6"
+],
+"header": "Southbound [6] trains are running with delays after NYPD responded to an investigation at 23 St.",
+"active_now": true
+},
+{
+"alert_id": "lmm:alert:old",
+"alert_type": "Delays",
+"planned": false,
+"kind": "delay",
+"cause_category": "switch",
+"active_start": 1788940353.0,
+"active_end": null,
+"created_at": 1788940353.0,
+"updated_at": 1788956553.0,
+"routes": [
+"6"
+],
+"header": "[6] trains are running with delays in both directions while we address a switch problem at Pelham Bay Park.",
+"active_now": true
+},
+{
+"alert_id": "lmm:alert:noperiod",
+"alert_type": "Delays",
+"planned": false,
+"kind": "delay",
+"cause_category": "rolling_stock",
+"active_start": null,
+"active_end": null,
+"created_at": 1788957453.0,
+"updated_at": 1788957453.0,
+"routes": [
+"A",
+"C"
+],
+"header": "[A] trains are running with delays because of a train with mechanical problems near Jay St-MetroTech.",
+"active_now": true
+},
+{
+"alert_id": "lmm:planned:work",
+"alert_type": "Planned - Local to Express",
+"planned": true,
+"kind": "planned",
+"cause_category": "planned_work",
+"active_start": 1788951153.0,
+"active_end": 1788965553.0,
+"created_at": 1788699153.0,
+"updated_at": 1788951153.0,
+"routes": [
+"4"
+],
+"header": "Planned work: [4] trains run express in both directions",
+"active_now": true
+},
+{
+"alert_id": "lmm:alert:notice",
+"alert_type": "Station Notice",
+"planned": false,
+"kind": "notice",
+"cause_category": "unknown",
+"active_start": 1788954753.0,
+"active_end": null,
+"created_at": 1788954753.0,
+"updated_at": 1788954753.0,
+"routes": [
+"4",
+"6"
+],
+"header": "Elevator out of service at Grand Central-42 St",
+"active_now": true
+},
+{
+"alert_id": "lmm:alert:ended",
+"alert_type": "Delays",
+"planned": false,
+"kind": "delay",
+"cause_category": "medical",
+"active_start": 1788955353.0,
+"active_end": 1788958053.0,
+"created_at": 1788955353.0,
+"updated_at": 1788957153.0,
+"routes": [
+"4"
+],
+"header": "Downtown [4] trains are running with delays because of a medical call at 59 St.",
+"active_now": false
+}
+],
+"assessed": [
+{
+"alert_id": "lmm:alert:noperiod",
+"routes": [
+"A",
+"C"
+],
+"cause": "rolling_stock",
+"kind": "delay",
+"station": "Jay St-MetroTech",
+"direction": "unknown",
+"where": "Jay St-MetroTech \u00b7 A/C",
+"posted_ts": 1788957453.0,
+"age_min": 15.0,
+"stated_end_ts": null,
+"p_clear_15": 0.209,
+"p_clear_30": 0.37,
+"p_clear_60": 0.603,
+"expected_remaining_min": 64.5,
+"basis": "line A",
+"feed": {
+"seen": false,
+"lateness_sec": 0,
+"n_trains": 0,
+"n_held": 0
+},
+"stale_score": 0.37,
+"status": "aging",
+"text": "a train problem on the A/C at Jay St-MetroTech \u00b7 posted 8:37 (15 min ago) \u00b7 37% gone within 30 min \u2192 aging",
+"phase": "starting",
+"active": true,
+"priority": 1,
+"p_gone_30_phase": 0.49,
+"interpretation": "starting \u00b7 posted 15 min ago, nothing in the feed on the A/C yet; alerts that register do so within 20 min",
+"trajectory": {
+"excess_now_sec": null,
+"peak_excess_sec": 0,
+"recovered_min": null,
+"seen": false,
+"local": false,
+"bins": []
+}
+},
+{
+"alert_id": "lmm:alert:1788956853",
+"routes": [
+"6"
+],
+"cause": "signal",
+"kind": "delay",
+"station": "28 St",
+"direction": "N",
+"where": "28 St \u00b7 6 uptown",
+"posted_ts": 1788957033.0,
+"age_min": 22.0,
+"stated_end_ts": 1788959616.0,
+"p_clear_15": 0.0,
+"p_clear_30": 0.0,
+"p_clear_60": 0.486,
+"expected_remaining_min": 74.5,
+"basis": "cause signal",
+"feed": {
+"seen": true,
+"lateness_sec": 4,
+"n_trains": 16,
+"n_held": 1
+},
+"stale_score": 0.0,
+"status": "active",
+"text": "signal problems on the 6 at 28 St \u00b7 posted 8:30 (22 min ago) \u00b7 MTA's end 9:13 \u00b7 0% gone within 30 min \u00b7 trains at normal spacing now \u2192 active",
+"phase": "waning",
+"active": true,
+"priority": 2,
+"p_gone_30_phase": 0.43,
+"interpretation": "waning \u00b7 trains back to normal on the 6 \u00b7 43% of such alerts gone within 30 min",
+"trajectory": {
+"excess_now_sec": 4,
+"peak_excess_sec": 4,
+"recovered_min": null,
+"seen": true,
+"local": false,
+"bins": []
+}
+},
+{
+"alert_id": "lmm:alert:bound",
+"routes": [
+"6"
+],
+"cause": "police",
+"kind": "delay",
+"station": "23 St",
+"direction": "S",
+"where": "23 St \u00b7 6 downtown",
+"posted_ts": 1788956853.0,
+"age_min": 25.0,
+"stated_end_ts": null,
+"p_clear_15": 0.16,
+"p_clear_30": 0.293,
+"p_clear_60": 0.5,
+"expected_remaining_min": 84.7,
+"basis": "line 6",
+"feed": {
+"seen": true,
+"lateness_sec": 4,
+"n_trains": 16,
+"n_held": 1
+},
+"stale_score": 0.25,
+"status": "active",
+"text": "police activity on the 6 at 23 St \u00b7 posted 8:27 (25 min ago) \u00b7 29% gone within 30 min \u00b7 trains at normal spacing now \u2192 active",
+"phase": "waning",
+"active": true,
+"priority": 2,
+"p_gone_30_phase": 0.43,
+"interpretation": "waning \u00b7 trains back to normal on the 6 \u00b7 43% of such alerts gone within 30 min",
+"trajectory": {
+"excess_now_sec": 4,
+"peak_excess_sec": 4,
+"recovered_min": null,
+"seen": true,
+"local": false,
+"bins": []
+}
+},
+{
+"alert_id": "lmm:alert:old",
+"routes": [
+"6"
+],
+"cause": "switch",
+"kind": "delay",
+"station": "Pelham Bay Park",
+"direction": "both",
+"where": "Pelham Bay Park \u00b7 6 both ways",
+"posted_ts": 1788940353.0,
+"age_min": 300.0,
+"stated_end_ts": null,
+"p_clear_15": 0.157,
+"p_clear_30": 0.292,
+"p_clear_60": 0.5,
+"expected_remaining_min": 42.9,
+"basis": "line 6",
+"feed": {
+"seen": true,
+"lateness_sec": 4,
+"n_trains": 16,
+"n_held": 1
+},
+"stale_score": 0.25,
+"status": "active",
+"text": "a switch problem on the 6 at Pelham Bay Park \u00b7 posted 3:52 (300 min ago) \u00b7 29% gone within 30 min \u00b7 trains at normal spacing now \u2192 active",
+"phase": "waning",
+"active": true,
+"priority": 2,
+"p_gone_30_phase": 0.43,
+"interpretation": "waning \u00b7 trains back to normal on the 6 \u00b7 43% of such alerts gone within 30 min",
+"trajectory": {
+"excess_now_sec": 4,
+"peak_excess_sec": 4,
+"recovered_min": null,
+"seen": true,
+"local": false,
+"bins": []
+}
+}
+]
+},
+{
+"name": "held",
+"now": 1788959193.6875515,
+"feed": {
+"4": {
+"lateness_sec": 24.5,
+"n_trains": 8,
+"n_held": 0
+},
+"6": {
+"lateness_sec": -33.6,
+"n_trains": 15,
+"n_held": 1
+}
+},
+"live": {
+"generated_at": "2026-09-09T09:06:33.687551-04:00",
+"generated_ts": 1788959193.6875515,
+"feeds": [
+"1234567S"
+],
+"trains_total": 23,
+"trains_scheduled_not_started": 28,
+"trains_matched": 23,
+"summary": {
+"good": 2,
+"degraded": 0,
+"disrupted": 2
+},
+"routes": [
+{
+"route_id": "4",
+"direction": "N",
+"trains": 4,
+"scheduled_not_started": 6,
+"matched": 4,
+"median_lateness_sec": 91.0,
+"p90_lateness_sec": 117.80000000000001,
+"worst_practical_sec": 107.0,
+"median_practical_sec": 68.0,
+"n_practical": 3,
+"positions": {
+"n": 4,
+"holding": 0,
+"stalled": 0,
+"feed_optimistic": 0,
+"stalled_trains": [],
+"holding_trains": []
+},
+"sched_headway_sec": 300.0,
+"max_gap_sec": 427.0,
+"max_gap_ratio": 1.4233333333333333,
+"max_gap_stop": "631N",
+"max_gap_stop_name": "Grand Central-42 St",
+"max_gap_at_ts": 1788960292.0,
+"bunching_share": 0.1875,
+"unplanned_alerts": 0,
+"alert_headers": [],
+"status": "good"
+},
+{
+"route_id": "4",
+"direction": "S",
+"trains": 4,
+"scheduled_not_started": 6,
+"matched": 4,
+"median_lateness_sec": 81.0,
+"p90_lateness_sec": 115.2,
+"worst_practical_sec": 61.0,
+"median_practical_sec": -19.0,
+"n_practical": 3,
+"positions": {
+"n": 4,
+"holding": 0,
+"stalled": 0,
+"feed_optimistic": 0,
+"stalled_trains": [],
+"holding_trains": []
+},
+"sched_headway_sec": 300.0,
+"max_gap_sec": 408.0,
+"max_gap_ratio": 1.36,
+"max_gap_stop": "627S",
+"max_gap_stop_name": "77 St",
+"max_gap_at_ts": 1788959765.0,
+"bunching_share": 0.13333333333333333,
+"unplanned_alerts": 0,
+"alert_headers": [],
+"status": "good"
+},
+{
+"route_id": "6",
+"direction": "N",
+"trains": 8,
+"scheduled_not_started": 8,
+"matched": 8,
+"median_lateness_sec": 164.0,
+"p90_lateness_sec": 429.6875514984131,
+"worst_practical_sec": 198.0,
+"median_practical_sec": -56.0,
+"n_practical": 7,
+"positions": {
+"n": 8,
+"holding": 1,
+"stalled": 0,
+"feed_optimistic": 1,
+"stalled_trains": [],
+"holding_trains": [
+{
+"trip_id": "051600_6..N01R",
+"train_id": null,
+"at": "68 St-Hunter College",
+"since_sec": 400.6875514984131
+}
+]
+},
+"sched_headway_sec": 240.0,
+"max_gap_sec": 438.0,
+"max_gap_ratio": 1.825,
+"max_gap_stop": "627N",
+"max_gap_stop_name": "77 St",
+"max_gap_at_ts": 1788959636.0,
+"bunching_share": 0.18333333333333332,
+"unplanned_alerts": 3,
+"alert_headers": [
+"Northbound 6 trains are running with delays because of signal problems at 28 St.",
+"[6] trains are running with delays in both directions while we address a switch problem at Pelham Bay Park.",
+"Southbound [6] trains are running with delays after NYPD responded to an investigation at 23 St."
+],
+"status": "disrupted"
+},
+{
+"route_id": "6",
+"direction": "S",
+"trains": 7,
+"scheduled_not_started": 8,
+"matched": 7,
+"median_lateness_sec": 33.687551498413086,
+"p90_lateness_sec": 107.80000000000001,
+"worst_practical_sec": 187.0,
+"median_practical_sec": -8.0,
+"n_practical": 6,
+"positions": {
+"n": 7,
+"holding": 0,
+"stalled": 0,
+"feed_optimistic": 0,
+"stalled_trains": [],
+"holding_trains": []
+},
+"sched_headway_sec": 240.0,
+"max_gap_sec": 480.0,
+"max_gap_ratio": 2.0,
+"max_gap_stop": "636S",
+"max_gap_stop_name": "Astor Pl",
+"max_gap_at_ts": 1788960097.0,
+"bunching_share": 0.1,
+"unplanned_alerts": 3,
+"alert_headers": [
+"Northbound 6 trains are running with delays because of signal problems at 28 St.",
+"[6] trains are running with delays in both directions while we address a switch problem at Pelham Bay Park.",
+"Southbound [6] trains are running with delays after NYPD responded to an investigation at 23 St."
+],
+"status": "disrupted"
+}
+],
+"alerts": [
+{
+"alert_id": "lmm:alert:1788956853",
+"alert_type": "Delays",
+"cause_category": "signal",
+"routes": [
+"6"
+],
+"header": "Northbound 6 trains are running with delays because of signal problems at 28 St.",
+"active_start": 1788957033.0
+},
+{
+"alert_id": "lmm:alert:si",
+"alert_type": "Delays",
+"cause_category": "signal",
+"routes": [
+"SI"
+],
+"header": "[SIR] trains are running with delays because of signal problems at Great Kills.",
+"active_start": 1788957753.0
+},
+{
+"alert_id": "lmm:alert:old",
+"alert_type": "Delays",
+"cause_category": "switch",
+"routes": [
+"6"
+],
+"header": "[6] trains are running with delays in both directions while we address a switch problem at Pelham Bay Park.",
+"active_start": 1788940353.0
+},
+{
+"alert_id": "lmm:alert:bound",
+"alert_type": "Delays",
+"cause_category": "police",
+"routes": [
+"6"
+],
+"header": "Southbound [6] trains are running with delays after NYPD responded to an investigation at 23 St.",
+"active_start": 1788956853.0
+},
+{
+"alert_id": "lmm:alert:noperiod",
+"alert_type": "Delays",
+"cause_category": "rolling_stock",
+"routes": [
+"A",
+"C"
+],
+"header": "[A] trains are running with delays because of a train with mechanical problems near Jay St-MetroTech.",
+"active_start": null
+}
+],
+"track_changes": [],
+"incidents_developing": [
+{
+"kind": "holding",
+"route_id": "6",
+"direction": "N",
+"trip_id": "051600_6..N01R",
+"train_id": null,
+"to_stop": "628N",
+"to_name": "68 St-Hunter College",
+"n_trains": 1,
+"n_slow": 1,
+"mean_loss_sec": 400.6875514984131,
+"first_seen_ts": 1788958793.0,
+"last_seen_ts": 1788959193.6875515,
+"alerted": true,
+"text": "6 northbound train 051600_6..N01R has been at 68 St-Hunter College for 7 min"
+}
+],
+"positions": {
+"n_with_position": 23,
+"holding": 1,
+"stalled": 0,
+"feed_optimistic": 1
+}
+},
+"current": [
+{
+"alert_id": "lmm:alert:si",
+"alert_type": "Delays",
+"planned": false,
+"kind": "delay",
+"cause_category": "signal",
+"active_start": 1788957753.0,
+"active_end": null,
+"created_at": 1788957753.0,
+"updated_at": 1788957753.0,
+"routes": [
+"SI"
+],
+"header": "[SIR] trains are running with delays because of signal problems at Great Kills.",
+"active_now": true
+},
+{
+"alert_id": "lmm:alert:1788956853",
+"alert_type": "Delays",
+"planned": false,
+"kind": "delay",
+"cause_category": "signal",
+"active_start": 1788957033.0,
+"active_end": 1788959616.0,
+"created_at": 1788957033.0,
+"updated_at": 1788959316.0,
+"routes": [
+"6"
+],
+"header": "Northbound 6 trains are running with delays because of signal problems at 28 St.",
+"active_now": true
+},
+{
+"alert_id": "lmm:alert:bound",
+"alert_type": "Delays",
+"planned": false,
+"kind": "delay",
+"cause_category": "police",
+"active_start": 1788956853.0,
+"active_end": null,
+"created_at": 1788956853.0,
+"updated_at": 1788957753.0,
+"routes": [
+"6"
+],
+"header": "Southbound [6] trains are running with delays after NYPD responded to an investigation at 23 St.",
+"active_now": true
+},
+{
+"alert_id": "lmm:alert:old",
+"alert_type": "Delays",
+"planned": false,
+"kind": "delay",
+"cause_category": "switch",
+"active_start": 1788940353.0,
+"active_end": null,
+"created_at": 1788940353.0,
+"updated_at": 1788956553.0,
+"routes": [
+"6"
+],
+"header": "[6] trains are running with delays in both directions while we address a switch problem at Pelham Bay Park.",
+"active_now": true
+},
+{
+"alert_id": "lmm:alert:noperiod",
+"alert_type": "Delays",
+"planned": false,
+"kind": "delay",
+"cause_category": "rolling_stock",
+"active_start": null,
+"active_end": null,
+"created_at": 1788957453.0,
+"updated_at": 1788957453.0,
+"routes": [
+"A",
+"C"
+],
+"header": "[A] trains are running with delays because of a train with mechanical problems near Jay St-MetroTech.",
+"active_now": true
+},
+{
+"alert_id": "lmm:planned:work",
+"alert_type": "Planned - Local to Express",
+"planned": true,
+"kind": "planned",
+"cause_category": "planned_work",
+"active_start": 1788951153.0,
+"active_end": 1788965553.0,
+"created_at": 1788699153.0,
+"updated_at": 1788951153.0,
+"routes": [
+"4"
+],
+"header": "Planned work: [4] trains run express in both directions",
+"active_now": true
+},
+{
+"alert_id": "lmm:alert:notice",
+"alert_type": "Station Notice",
+"planned": false,
+"kind": "notice",
+"cause_category": "unknown",
+"active_start": 1788954753.0,
+"active_end": null,
+"created_at": 1788954753.0,
+"updated_at": 1788954753.0,
+"routes": [
+"4",
+"6"
+],
+"header": "Elevator out of service at Grand Central-42 St",
+"active_now": true
+},
+{
+"alert_id": "lmm:alert:ended",
+"alert_type": "Delays",
+"planned": false,
+"kind": "delay",
+"cause_category": "medical",
+"active_start": 1788955353.0,
+"active_end": 1788958053.0,
+"created_at": 1788955353.0,
+"updated_at": 1788957153.0,
+"routes": [
+"4"
+],
+"header": "Downtown [4] trains are running with delays because of a medical call at 59 St.",
+"active_now": false
+}
+],
+"assessed": [
+{
+"alert_id": "lmm:alert:1788956853",
+"routes": [
+"6"
+],
+"cause": "signal",
+"kind": "delay",
+"station": "28 St",
+"direction": "N",
+"where": "28 St \u00b7 6 uptown",
+"posted_ts": 1788957033.0,
+"age_min": 36.0,
+"stated_end_ts": 1788959616.0,
+"p_clear_15": 0.0,
+"p_clear_30": 0.255,
+"p_clear_60": 0.627,
+"expected_remaining_min": 60.5,
+"basis": "cause signal",
+"feed": {
+"seen": true,
+"lateness_sec": -34,
+"n_trains": 15,
+"n_held": 1
+},
+"stale_score": 0.25,
+"status": "active",
+"text": "signal problems on the 6 at 28 St \u00b7 posted 8:30 (36 min ago) \u00b7 MTA's end 9:13 \u00b7 25% gone within 30 min \u00b7 trains at normal spacing now \u2192 active",
+"phase": "waning",
+"active": true,
+"priority": 2,
+"p_gone_30_phase": 0.43,
+"interpretation": "waning \u00b7 trains back to normal on the 6 \u00b7 43% of such alerts gone within 30 min",
+"trajectory": {
+"excess_now_sec": -34,
+"peak_excess_sec": -34,
+"recovered_min": null,
+"seen": true,
+"local": false,
+"bins": []
+}
+},
+{
+"alert_id": "lmm:alert:bound",
+"routes": [
+"6"
+],
+"cause": "police",
+"kind": "delay",
+"station": "23 St",
+"direction": "S",
+"where": "23 St \u00b7 6 downtown",
+"posted_ts": 1788956853.0,
+"age_min": 39.0,
+"stated_end_ts": null,
+"p_clear_15": 0.158,
+"p_clear_30": 0.293,
+"p_clear_60": 0.5,
+"expected_remaining_min": 84.5,
+"basis": "line 6",
+"feed": {
+"seen": true,
+"lateness_sec": -34,
+"n_trains": 15,
+"n_held": 1
+},
+"stale_score": 0.25,
+"status": "active",
+"text": "police activity on the 6 at 23 St \u00b7 posted 8:27 (39 min ago) \u00b7 29% gone within 30 min \u00b7 trains at normal spacing now \u2192 active",
+"phase": "waning",
+"active": true,
+"priority": 2,
+"p_gone_30_phase": 0.43,
+"interpretation": "waning \u00b7 trains back to normal on the 6 \u00b7 43% of such alerts gone within 30 min",
+"trajectory": {
+"excess_now_sec": -34,
+"peak_excess_sec": -34,
+"recovered_min": null,
+"seen": true,
+"local": false,
+"bins": []
+}
+},
+{
+"alert_id": "lmm:alert:old",
+"routes": [
+"6"
+],
+"cause": "switch",
+"kind": "delay",
+"station": "Pelham Bay Park",
+"direction": "both",
+"where": "Pelham Bay Park \u00b7 6 both ways",
+"posted_ts": 1788940353.0,
+"age_min": 314.0,
+"stated_end_ts": null,
+"p_clear_15": 0.159,
+"p_clear_30": 0.292,
+"p_clear_60": 0.413,
+"expected_remaining_min": 35.1,
+"basis": "line 6",
+"feed": {
+"seen": true,
+"lateness_sec": -34,
+"n_trains": 15,
+"n_held": 1
+},
+"stale_score": 0.25,
+"status": "active",
+"text": "a switch problem on the 6 at Pelham Bay Park \u00b7 posted 3:52 (314 min ago) \u00b7 29% gone within 30 min \u00b7 trains at normal spacing now \u2192 active",
+"phase": "waning",
+"active": true,
+"priority": 2,
+"p_gone_30_phase": 0.43,
+"interpretation": "waning \u00b7 trains back to normal on the 6 \u00b7 43% of such alerts gone within 30 min",
+"trajectory": {
+"excess_now_sec": -34,
+"peak_excess_sec": -34,
+"recovered_min": null,
+"seen": true,
+"local": false,
+"bins": []
+}
+},
+{
+"alert_id": "lmm:alert:noperiod",
+"routes": [
+"A",
+"C"
+],
+"cause": "rolling_stock",
+"kind": "delay",
+"station": "Jay St-MetroTech",
+"direction": "unknown",
+"where": "Jay St-MetroTech \u00b7 A/C",
+"posted_ts": 1788957453.0,
+"age_min": 29.0,
+"stated_end_ts": null,
+"p_clear_15": 0.205,
+"p_clear_30": 0.37,
+"p_clear_60": 0.603,
+"expected_remaining_min": 64.6,
+"basis": "line A",
+"feed": {
+"seen": false,
+"lateness_sec": 0,
+"n_trains": 0,
+"n_held": 0
+},
+"stale_score": 0.37,
+"status": "aging",
+"text": "a train problem on the A/C at Jay St-MetroTech \u00b7 posted 8:37 (29 min ago) \u00b7 37% gone within 30 min \u2192 aging",
+"phase": "unconfirmed",
+"active": false,
+"priority": 3,
+"p_gone_30_phase": 0.47,
+"interpretation": "no sign in the feed \u00b7 nothing in the feed on the A/C 29 min after posting \u00b7 47% of such alerts gone within 30 min",
+"trajectory": {
+"excess_now_sec": null,
+"peak_excess_sec": 0,
+"recovered_min": null,
+"seen": false,
+"local": false,
+"bins": []
+}
+}
+]
+}
+],
+"units": [
+{
+"age_min": 4.0,
+"feed": "none",
+"alert": {
+"alert_id": "u:signal",
+"alert_type": "Delays",
+"routes": [
+"6"
+],
+"cause_category": "signal",
+"header": "Uptown [6] trains are running with delays because of signal problems at 28 St.",
+"created_at": 1788958113.6875515,
+"active_start": 1788958113.6875515,
+"active_end": null
+},
+"assessment": {
+"alert_id": "u:signal",
+"routes": [
+"6"
+],
+"cause": "signal",
+"kind": "delay",
+"station": "28 St",
+"direction": "N",
+"where": "28 St \u00b7 6 uptown",
+"posted_ts": 1788958113.6875515,
+"age_min": 4.0,
+"stated_end_ts": null,
+"p_clear_15": 0.122,
+"p_clear_30": 0.229,
+"p_clear_60": 0.405,
+"expected_remaining_min": 110.1,
+"basis": "line 6, signal",
+"feed": {
+"seen": false,
+"lateness_sec": 0,
+"n_trains": 0,
+"n_held": 0
+},
+"stale_score": 0.229,
+"status": "fresh",
+"text": "signal problems on the 6 at 28 St \u00b7 posted 8:48 (4 min ago) \u00b7 23% gone within 30 min \u2192 fresh",
+"phase": "starting",
+"active": true,
+"priority": 1,
+"p_gone_30_phase": 0.49,
+"interpretation": "starting \u00b7 posted 4 min ago, nothing in the feed on the 6 yet; alerts that register do so within 20 min",
+"trajectory": {
+"excess_now_sec": null,
+"peak_excess_sec": 0,
+"recovered_min": null,
+"seen": false,
+"local": false,
+"bins": []
+}
+}
+},
+{
+"age_min": 4.0,
+"feed": "none",
+"alert": {
+"alert_id": "u:end",
+"alert_type": "Delays",
+"routes": [
+"4",
+"6"
+],
+"cause_category": "medical",
+"header": "[4] and [6] trains are delayed in both directions after EMS responded to a sick customer near 59 St.",
+"created_at": 1788958113.6875515,
+"active_start": 1788958113.6875515,
+"active_end": 1788959913.6875515
+},
+"assessment": {
+"alert_id": "u:end",
+"routes": [
+"4",
+"6"
+],
+"cause": "medical",
+"kind": "delay",
+"station": "59 St",
+"direction": "both",
+"where": "59 St \u00b7 4/6 both ways",
+"posted_ts": 1788958113.6875515,
+"age_min": 4.0,
+"stated_end_ts": 1788959913.6875515,
+"p_clear_15": 0.0,
+"p_clear_30": 0.117,
+"p_clear_60": 0.688,
+"expected_remaining_min": 55.1,
+"basis": "all alerts",
+"feed": {
+"seen": false,
+"lateness_sec": 0,
+"n_trains": 0,
+"n_held": 0
+},
+"stale_score": 0.117,
+"status": "fresh",
+"text": "a medical call on the 4/6 at 59 St \u00b7 posted 8:48 (4 min ago) \u00b7 MTA's end 9:18 \u00b7 12% gone within 30 min \u2192 fresh",
+"phase": "starting",
+"active": true,
+"priority": 1,
+"p_gone_30_phase": 0.49,
+"interpretation": "starting \u00b7 posted 4 min ago, nothing in the feed on the 4/6 yet; alerts that register do so within 20 min",
+"trajectory": {
+"excess_now_sec": null,
+"peak_excess_sec": 0,
+"recovered_min": null,
+"seen": false,
+"local": false,
+"bins": []
+}
+}
+},
+{
+"age_min": 4.0,
+"feed": "none",
+"alert": {
+"alert_id": "u:unknown",
+"alert_type": "Delays",
+"routes": [
+"A"
+],
+"cause_category": null,
+"header": "Trains are running slowly.",
+"created_at": 1788958113.6875515,
+"active_start": 1788958113.6875515,
+"active_end": null
+},
+"assessment": {
+"alert_id": "u:unknown",
+"routes": [
+"A"
+],
+"cause": "unknown",
+"kind": "delay",
+"station": null,
+"direction": "unknown",
+"where": "A",
+"posted_ts": 1788958113.6875515,
+"age_min": 4.0,
+"stated_end_ts": null,
+"p_clear_15": 0.208,
+"p_clear_30": 0.37,
+"p_clear_60": 0.603,
+"expected_remaining_min": 64.6,
+"basis": "line A",
+"feed": {
+"seen": false,
+"lateness_sec": 0,
+"n_trains": 0,
+"n_held": 0
+},
+"stale_score": 0.37,
+"status": "fresh",
+"text": "an unstated cause on the A \u00b7 posted 8:48 (4 min ago) \u00b7 37% gone within 30 min \u2192 fresh",
+"phase": "starting",
+"active": true,
+"priority": 1,
+"p_gone_30_phase": 0.49,
+"interpretation": "starting \u00b7 posted 4 min ago, nothing in the feed on the A yet; alerts that register do so within 20 min",
+"trajectory": {
+"excess_now_sec": null,
+"peak_excess_sec": 0,
+"recovered_min": null,
+"seen": false,
+"local": false,
+"bins": []
+}
+}
+},
+{
+"age_min": 4.0,
+"feed": "late",
+"alert": {
+"alert_id": "u:signal",
+"alert_type": "Delays",
+"routes": [
+"6"
+],
+"cause_category": "signal",
+"header": "Uptown [6] trains are running with delays because of signal problems at 28 St.",
+"created_at": 1788958113.6875515,
+"active_start": 1788958113.6875515,
+"active_end": null
+},
+"assessment": {
+"alert_id": "u:signal",
+"routes": [
+"6"
+],
+"cause": "signal",
+"kind": "delay",
+"station": "28 St",
+"direction": "N",
+"where": "28 St \u00b7 6 uptown",
+"posted_ts": 1788958113.6875515,
+"age_min": 4.0,
+"stated_end_ts": null,
+"p_clear_15": 0.122,
+"p_clear_30": 0.229,
+"p_clear_60": 0.405,
+"expected_remaining_min": 110.1,
+"basis": "line 6, signal",
+"feed": {
+"seen": true,
+"lateness_sec": 300,
+"n_trains": 6,
+"n_held": 1
+},
+"stale_score": 0.229,
+"status": "fresh",
+"text": "signal problems on the 6 at 28 St \u00b7 posted 8:48 (4 min ago) \u00b7 23% gone within 30 min \u00b7 gaps 5 min over the timetable's, 1 held \u2192 fresh",
+"phase": "in effect",
+"active": true,
+"priority": 0,
+"p_gone_30_phase": 0.266,
+"interpretation": "in effect \u00b7 trains 5 min late on the 6, 4 min in \u00b7 typically 110 min to go",
+"trajectory": {
+"excess_now_sec": 300,
+"peak_excess_sec": 300,
+"recovered_min": null,
+"seen": true,
+"local": false,
+"bins": []
+}
+}
+},
+{
+"age_min": 4.0,
+"feed": "late",
+"alert": {
+"alert_id": "u:end",
+"alert_type": "Delays",
+"routes": [
+"4",
+"6"
+],
+"cause_category": "medical",
+"header": "[4] and [6] trains are delayed in both directions after EMS responded to a sick customer near 59 St.",
+"created_at": 1788958113.6875515,
+"active_start": 1788958113.6875515,
+"active_end": 1788959913.6875515
+},
+"assessment": {
+"alert_id": "u:end",
+"routes": [
+"4",
+"6"
+],
+"cause": "medical",
+"kind": "delay",
+"station": "59 St",
+"direction": "both",
+"where": "59 St \u00b7 4/6 both ways",
+"posted_ts": 1788958113.6875515,
+"age_min": 4.0,
+"stated_end_ts": 1788959913.6875515,
+"p_clear_15": 0.0,
+"p_clear_30": 0.117,
+"p_clear_60": 0.688,
+"expected_remaining_min": 55.1,
+"basis": "all alerts",
+"feed": {
+"seen": true,
+"lateness_sec": 300,
+"n_trains": 6,
+"n_held": 1
+},
+"stale_score": 0.117,
+"status": "fresh",
+"text": "a medical call on the 4/6 at 59 St \u00b7 posted 8:48 (4 min ago) \u00b7 MTA's end 9:18 \u00b7 12% gone within 30 min \u00b7 gaps 5 min over the timetable's, 1 held \u2192 fresh",
+"phase": "in effect",
+"active": true,
+"priority": 0,
+"p_gone_30_phase": 0.33,
+"interpretation": "in effect \u00b7 trains 5 min late on the 4/6, 4 min in \u00b7 typically 55 min to go",
+"trajectory": {
+"excess_now_sec": 300,
+"peak_excess_sec": 300,
+"recovered_min": null,
+"seen": true,
+"local": false,
+"bins": []
+}
+}
+},
+{
+"age_min": 4.0,
+"feed": "late",
+"alert": {
+"alert_id": "u:unknown",
+"alert_type": "Delays",
+"routes": [
+"A"
+],
+"cause_category": null,
+"header": "Trains are running slowly.",
+"created_at": 1788958113.6875515,
+"active_start": 1788958113.6875515,
+"active_end": null
+},
+"assessment": {
+"alert_id": "u:unknown",
+"routes": [
+"A"
+],
+"cause": "unknown",
+"kind": "delay",
+"station": null,
+"direction": "unknown",
+"where": "A",
+"posted_ts": 1788958113.6875515,
+"age_min": 4.0,
+"stated_end_ts": null,
+"p_clear_15": 0.208,
+"p_clear_30": 0.37,
+"p_clear_60": 0.603,
+"expected_remaining_min": 64.6,
+"basis": "line A",
+"feed": {
+"seen": false,
+"lateness_sec": 0,
+"n_trains": 0,
+"n_held": 0
+},
+"stale_score": 0.37,
+"status": "fresh",
+"text": "an unstated cause on the A \u00b7 posted 8:48 (4 min ago) \u00b7 37% gone within 30 min \u2192 fresh",
+"phase": "starting",
+"active": true,
+"priority": 1,
+"p_gone_30_phase": 0.49,
+"interpretation": "starting \u00b7 posted 4 min ago, nothing in the feed on the A yet; alerts that register do so within 20 min",
+"trajectory": {
+"excess_now_sec": null,
+"peak_excess_sec": 0,
+"recovered_min": null,
+"seen": false,
+"local": false,
+"bins": []
+}
+}
+},
+{
+"age_min": 4.0,
+"feed": "normal",
+"alert": {
+"alert_id": "u:signal",
+"alert_type": "Delays",
+"routes": [
+"6"
+],
+"cause_category": "signal",
+"header": "Uptown [6] trains are running with delays because of signal problems at 28 St.",
+"created_at": 1788958113.6875515,
+"active_start": 1788958113.6875515,
+"active_end": null
+},
+"assessment": {
+"alert_id": "u:signal",
+"routes": [
+"6"
+],
+"cause": "signal",
+"kind": "delay",
+"station": "28 St",
+"direction": "N",
+"where": "28 St \u00b7 6 uptown",
+"posted_ts": 1788958113.6875515,
+"age_min": 4.0,
+"stated_end_ts": null,
+"p_clear_15": 0.122,
+"p_clear_30": 0.229,
+"p_clear_60": 0.405,
+"expected_remaining_min": 110.1,
+"basis": "line 6, signal",
+"feed": {
+"seen": true,
+"lateness_sec": 60,
+"n_trains": 5,
+"n_held": 0
+},
+"stale_score": 0.229,
+"status": "fresh",
+"text": "signal problems on the 6 at 28 St \u00b7 posted 8:48 (4 min ago) \u00b7 23% gone within 30 min \u00b7 trains at normal spacing now \u2192 fresh",
+"phase": "starting",
+"active": true,
+"priority": 1,
+"p_gone_30_phase": 0.49,
+"interpretation": "starting \u00b7 posted 4 min ago, nothing in the feed on the 6 yet; alerts that register do so within 20 min",
+"trajectory": {
+"excess_now_sec": 60,
+"peak_excess_sec": 0,
+"recovered_min": null,
+"seen": false,
+"local": false,
+"bins": []
+}
+}
+},
+{
+"age_min": 4.0,
+"feed": "normal",
+"alert": {
+"alert_id": "u:end",
+"alert_type": "Delays",
+"routes": [
+"4",
+"6"
+],
+"cause_category": "medical",
+"header": "[4] and [6] trains are delayed in both directions after EMS responded to a sick customer near 59 St.",
+"created_at": 1788958113.6875515,
+"active_start": 1788958113.6875515,
+"active_end": 1788959913.6875515
+},
+"assessment": {
+"alert_id": "u:end",
+"routes": [
+"4",
+"6"
+],
+"cause": "medical",
+"kind": "delay",
+"station": "59 St",
+"direction": "both",
+"where": "59 St \u00b7 4/6 both ways",
+"posted_ts": 1788958113.6875515,
+"age_min": 4.0,
+"stated_end_ts": 1788959913.6875515,
+"p_clear_15": 0.0,
+"p_clear_30": 0.117,
+"p_clear_60": 0.688,
+"expected_remaining_min": 55.1,
+"basis": "all alerts",
+"feed": {
+"seen": true,
+"lateness_sec": 30,
+"n_trains": 9,
+"n_held": 0
+},
+"stale_score": 0.117,
+"status": "fresh",
+"text": "a medical call on the 4/6 at 59 St \u00b7 posted 8:48 (4 min ago) \u00b7 MTA's end 9:18 \u00b7 12% gone within 30 min \u00b7 trains at normal spacing now \u2192 fresh",
+"phase": "starting",
+"active": true,
+"priority": 1,
+"p_gone_30_phase": 0.49,
+"interpretation": "starting \u00b7 posted 4 min ago, nothing in the feed on the 4/6 yet; alerts that register do so within 20 min",
+"trajectory": {
+"excess_now_sec": 30,
+"peak_excess_sec": 0,
+"recovered_min": null,
+"seen": false,
+"local": false,
+"bins": []
+}
+}
+},
+{
+"age_min": 4.0,
+"feed": "normal",
+"alert": {
+"alert_id": "u:unknown",
+"alert_type": "Delays",
+"routes": [
+"A"
+],
+"cause_category": null,
+"header": "Trains are running slowly.",
+"created_at": 1788958113.6875515,
+"active_start": 1788958113.6875515,
+"active_end": null
+},
+"assessment": {
+"alert_id": "u:unknown",
+"routes": [
+"A"
+],
+"cause": "unknown",
+"kind": "delay",
+"station": null,
+"direction": "unknown",
+"where": "A",
+"posted_ts": 1788958113.6875515,
+"age_min": 4.0,
+"stated_end_ts": null,
+"p_clear_15": 0.208,
+"p_clear_30": 0.37,
+"p_clear_60": 0.603,
+"expected_remaining_min": 64.6,
+"basis": "line A",
+"feed": {
+"seen": false,
+"lateness_sec": 0,
+"n_trains": 0,
+"n_held": 0
+},
+"stale_score": 0.37,
+"status": "fresh",
+"text": "an unstated cause on the A \u00b7 posted 8:48 (4 min ago) \u00b7 37% gone within 30 min \u2192 fresh",
+"phase": "starting",
+"active": true,
+"priority": 1,
+"p_gone_30_phase": 0.49,
+"interpretation": "starting \u00b7 posted 4 min ago, nothing in the feed on the A yet; alerts that register do so within 20 min",
+"trajectory": {
+"excess_now_sec": null,
+"peak_excess_sec": 0,
+"recovered_min": null,
+"seen": false,
+"local": false,
+"bins": []
+}
+}
+},
+{
+"age_min": 4.0,
+"feed": "thin",
+"alert": {
+"alert_id": "u:signal",
+"alert_type": "Delays",
+"routes": [
+"6"
+],
+"cause_category": "signal",
+"header": "Uptown [6] trains are running with delays because of signal problems at 28 St.",
+"created_at": 1788958113.6875515,
+"active_start": 1788958113.6875515,
+"active_end": null
+},
+"assessment": {
+"alert_id": "u:signal",
+"routes": [
+"6"
+],
+"cause": "signal",
+"kind": "delay",
+"station": "28 St",
+"direction": "N",
+"where": "28 St \u00b7 6 uptown",
+"posted_ts": 1788958113.6875515,
+"age_min": 4.0,
+"stated_end_ts": null,
+"p_clear_15": 0.122,
+"p_clear_30": 0.229,
+"p_clear_60": 0.405,
+"expected_remaining_min": 110.1,
+"basis": "line 6, signal",
+"feed": {
+"seen": true,
+"lateness_sec": 60,
+"n_trains": 1,
+"n_held": 0
+},
+"stale_score": 0.229,
+"status": "fresh",
+"text": "signal problems on the 6 at 28 St \u00b7 posted 8:48 (4 min ago) \u00b7 23% gone within 30 min \u00b7 trains at normal spacing now \u2192 fresh",
+"phase": "starting",
+"active": true,
+"priority": 1,
+"p_gone_30_phase": 0.49,
+"interpretation": "starting \u00b7 posted 4 min ago, nothing in the feed on the 6 yet; alerts that register do so within 20 min",
+"trajectory": {
+"excess_now_sec": null,
+"peak_excess_sec": 0,
+"recovered_min": null,
+"seen": false,
+"local": false,
+"bins": []
+}
+}
+},
+{
+"age_min": 4.0,
+"feed": "thin",
+"alert": {
+"alert_id": "u:end",
+"alert_type": "Delays",
+"routes": [
+"4",
+"6"
+],
+"cause_category": "medical",
+"header": "[4] and [6] trains are delayed in both directions after EMS responded to a sick customer near 59 St.",
+"created_at": 1788958113.6875515,
+"active_start": 1788958113.6875515,
+"active_end": 1788959913.6875515
+},
+"assessment": {
+"alert_id": "u:end",
+"routes": [
+"4",
+"6"
+],
+"cause": "medical",
+"kind": "delay",
+"station": "59 St",
+"direction": "both",
+"where": "59 St \u00b7 4/6 both ways",
+"posted_ts": 1788958113.6875515,
+"age_min": 4.0,
+"stated_end_ts": 1788959913.6875515,
+"p_clear_15": 0.0,
+"p_clear_30": 0.117,
+"p_clear_60": 0.688,
+"expected_remaining_min": 55.1,
+"basis": "all alerts",
+"feed": {
+"seen": true,
+"lateness_sec": 60,
+"n_trains": 1,
+"n_held": 0
+},
+"stale_score": 0.117,
+"status": "fresh",
+"text": "a medical call on the 4/6 at 59 St \u00b7 posted 8:48 (4 min ago) \u00b7 MTA's end 9:18 \u00b7 12% gone within 30 min \u00b7 trains at normal spacing now \u2192 fresh",
+"phase": "starting",
+"active": true,
+"priority": 1,
+"p_gone_30_phase": 0.49,
+"interpretation": "starting \u00b7 posted 4 min ago, nothing in the feed on the 4/6 yet; alerts that register do so within 20 min",
+"trajectory": {
+"excess_now_sec": null,
+"peak_excess_sec": 0,
+"recovered_min": null,
+"seen": false,
+"local": false,
+"bins": []
+}
+}
+},
+{
+"age_min": 4.0,
+"feed": "thin",
+"alert": {
+"alert_id": "u:unknown",
+"alert_type": "Delays",
+"routes": [
+"A"
+],
+"cause_category": null,
+"header": "Trains are running slowly.",
+"created_at": 1788958113.6875515,
+"active_start": 1788958113.6875515,
+"active_end": null
+},
+"assessment": {
+"alert_id": "u:unknown",
+"routes": [
+"A"
+],
+"cause": "unknown",
+"kind": "delay",
+"station": null,
+"direction": "unknown",
+"where": "A",
+"posted_ts": 1788958113.6875515,
+"age_min": 4.0,
+"stated_end_ts": null,
+"p_clear_15": 0.208,
+"p_clear_30": 0.37,
+"p_clear_60": 0.603,
+"expected_remaining_min": 64.6,
+"basis": "line A",
+"feed": {
+"seen": false,
+"lateness_sec": 0,
+"n_trains": 0,
+"n_held": 0
+},
+"stale_score": 0.37,
+"status": "fresh",
+"text": "an unstated cause on the A \u00b7 posted 8:48 (4 min ago) \u00b7 37% gone within 30 min \u2192 fresh",
+"phase": "starting",
+"active": true,
+"priority": 1,
+"p_gone_30_phase": 0.49,
+"interpretation": "starting \u00b7 posted 4 min ago, nothing in the feed on the A yet; alerts that register do so within 20 min",
+"trajectory": {
+"excess_now_sec": null,
+"peak_excess_sec": 0,
+"recovered_min": null,
+"seen": false,
+"local": false,
+"bins": []
+}
+}
+},
+{
+"age_min": 4.0,
+"feed": "held-only",
+"alert": {
+"alert_id": "u:signal",
+"alert_type": "Delays",
+"routes": [
+"6"
+],
+"cause_category": "signal",
+"header": "Uptown [6] trains are running with delays because of signal problems at 28 St.",
+"created_at": 1788958113.6875515,
+"active_start": 1788958113.6875515,
+"active_end": null
+},
+"assessment": {
+"alert_id": "u:signal",
+"routes": [
+"6"
+],
+"cause": "signal",
+"kind": "delay",
+"station": "28 St",
+"direction": "N",
+"where": "28 St \u00b7 6 uptown",
+"posted_ts": 1788958113.6875515,
+"age_min": 4.0,
+"stated_end_ts": null,
+"p_clear_15": 0.122,
+"p_clear_30": 0.229,
+"p_clear_60": 0.405,
+"expected_remaining_min": 110.1,
+"basis": "line 6, signal",
+"feed": {
+"seen": true,
+"lateness_sec": 0,
+"n_trains": 4,
+"n_held": 2
+},
+"stale_score": 0.229,
+"status": "fresh",
+"text": "signal problems on the 6 at 28 St \u00b7 posted 8:48 (4 min ago) \u00b7 23% gone within 30 min \u00b7 trains at normal spacing now \u2192 fresh",
+"phase": "waning",
+"active": true,
+"priority": 2,
+"p_gone_30_phase": 0.43,
+"interpretation": "waning \u00b7 trains back to normal on the 6 \u00b7 43% of such alerts gone within 30 min",
+"trajectory": {
+"excess_now_sec": 0,
+"peak_excess_sec": 0,
+"recovered_min": null,
+"seen": true,
+"local": false,
+"bins": []
+}
+}
+},
+{
+"age_min": 4.0,
+"feed": "held-only",
+"alert": {
+"alert_id": "u:end",
+"alert_type": "Delays",
+"routes": [
+"4",
+"6"
+],
+"cause_category": "medical",
+"header": "[4] and [6] trains are delayed in both directions after EMS responded to a sick customer near 59 St.",
+"created_at": 1788958113.6875515,
+"active_start": 1788958113.6875515,
+"active_end": 1788959913.6875515
+},
+"assessment": {
+"alert_id": "u:end",
+"routes": [
+"4",
+"6"
+],
+"cause": "medical",
+"kind": "delay",
+"station": "59 St",
+"direction": "both",
+"where": "59 St \u00b7 4/6 both ways",
+"posted_ts": 1788958113.6875515,
+"age_min": 4.0,
+"stated_end_ts": 1788959913.6875515,
+"p_clear_15": 0.0,
+"p_clear_30": 0.117,
+"p_clear_60": 0.688,
+"expected_remaining_min": 55.1,
+"basis": "all alerts",
+"feed": {
+"seen": true,
+"lateness_sec": 0,
+"n_trains": 4,
+"n_held": 2
+},
+"stale_score": 0.117,
+"status": "fresh",
+"text": "a medical call on the 4/6 at 59 St \u00b7 posted 8:48 (4 min ago) \u00b7 MTA's end 9:18 \u00b7 12% gone within 30 min \u00b7 trains at normal spacing now \u2192 fresh",
+"phase": "waning",
+"active": true,
+"priority": 2,
+"p_gone_30_phase": 0.43,
+"interpretation": "waning \u00b7 trains back to normal on the 4/6 \u00b7 43% of such alerts gone within 30 min",
+"trajectory": {
+"excess_now_sec": 0,
+"peak_excess_sec": 0,
+"recovered_min": null,
+"seen": true,
+"local": false,
+"bins": []
+}
+}
+},
+{
+"age_min": 4.0,
+"feed": "held-only",
+"alert": {
+"alert_id": "u:unknown",
+"alert_type": "Delays",
+"routes": [
+"A"
+],
+"cause_category": null,
+"header": "Trains are running slowly.",
+"created_at": 1788958113.6875515,
+"active_start": 1788958113.6875515,
+"active_end": null
+},
+"assessment": {
+"alert_id": "u:unknown",
+"routes": [
+"A"
+],
+"cause": "unknown",
+"kind": "delay",
+"station": null,
+"direction": "unknown",
+"where": "A",
+"posted_ts": 1788958113.6875515,
+"age_min": 4.0,
+"stated_end_ts": null,
+"p_clear_15": 0.208,
+"p_clear_30": 0.37,
+"p_clear_60": 0.603,
+"expected_remaining_min": 64.6,
+"basis": "line A",
+"feed": {
+"seen": false,
+"lateness_sec": 0,
+"n_trains": 0,
+"n_held": 0
+},
+"stale_score": 0.37,
+"status": "fresh",
+"text": "an unstated cause on the A \u00b7 posted 8:48 (4 min ago) \u00b7 37% gone within 30 min \u2192 fresh",
+"phase": "starting",
+"active": true,
+"priority": 1,
+"p_gone_30_phase": 0.49,
+"interpretation": "starting \u00b7 posted 4 min ago, nothing in the feed on the A yet; alerts that register do so within 20 min",
+"trajectory": {
+"excess_now_sec": null,
+"peak_excess_sec": 0,
+"recovered_min": null,
+"seen": false,
+"local": false,
+"bins": []
+}
+}
+},
+{
+"age_min": 4.0,
+"feed": "receding",
+"alert": {
+"alert_id": "u:signal",
+"alert_type": "Delays",
+"routes": [
+"6"
+],
+"cause_category": "signal",
+"header": "Uptown [6] trains are running with delays because of signal problems at 28 St.",
+"created_at": 1788958113.6875515,
+"active_start": 1788958113.6875515,
+"active_end": null
+},
+"assessment": {
+"alert_id": "u:signal",
+"routes": [
+"6"
+],
+"cause": "signal",
+"kind": "delay",
+"station": "28 St",
+"direction": "N",
+"where": "28 St \u00b7 6 uptown",
+"posted_ts": 1788958113.6875515,
+"age_min": 4.0,
+"stated_end_ts": null,
+"p_clear_15": 0.122,
+"p_clear_30": 0.229,
+"p_clear_60": 0.405,
+"expected_remaining_min": 110.1,
+"basis": "line 6, signal",
+"feed": {
+"seen": true,
+"lateness_sec": 150,
+"n_trains": 4,
+"n_held": 0
+},
+"stale_score": 0.229,
+"status": "fresh",
+"text": "signal problems on the 6 at 28 St \u00b7 posted 8:48 (4 min ago) \u00b7 23% gone within 30 min \u00b7 gaps 2 min over the timetable's \u2192 fresh",
+"phase": "in effect",
+"active": true,
+"priority": 0,
+"p_gone_30_phase": 0.266,
+"interpretation": "in effect \u00b7 trains 2 min late on the 6, 4 min in \u00b7 typically 110 min to go",
+"trajectory": {
+"excess_now_sec": 150,
+"peak_excess_sec": 150,
+"recovered_min": null,
+"seen": true,
+"local": false,
+"bins": []
+}
+}
+},
+{
+"age_min": 4.0,
+"feed": "receding",
+"alert": {
+"alert_id": "u:end",
+"alert_type": "Delays",
+"routes": [
+"4",
+"6"
+],
+"cause_category": "medical",
+"header": "[4] and [6] trains are delayed in both directions after EMS responded to a sick customer near 59 St.",
+"created_at": 1788958113.6875515,
+"active_start": 1788958113.6875515,
+"active_end": 1788959913.6875515
+},
+"assessment": {
+"alert_id": "u:end",
+"routes": [
+"4",
+"6"
+],
+"cause": "medical",
+"kind": "delay",
+"station": "59 St",
+"direction": "both",
+"where": "59 St \u00b7 4/6 both ways",
+"posted_ts": 1788958113.6875515,
+"age_min": 4.0,
+"stated_end_ts": 1788959913.6875515,
+"p_clear_15": 0.0,
+"p_clear_30": 0.117,
+"p_clear_60": 0.688,
+"expected_remaining_min": 55.1,
+"basis": "all alerts",
+"feed": {
+"seen": true,
+"lateness_sec": 150,
+"n_trains": 4,
+"n_held": 0
+},
+"stale_score": 0.117,
+"status": "fresh",
+"text": "a medical call on the 4/6 at 59 St \u00b7 posted 8:48 (4 min ago) \u00b7 MTA's end 9:18 \u00b7 12% gone within 30 min \u00b7 gaps 2 min over the timetable's \u2192 fresh",
+"phase": "in effect",
+"active": true,
+"priority": 0,
+"p_gone_30_phase": 0.33,
+"interpretation": "in effect \u00b7 trains 2 min late on the 4/6, 4 min in \u00b7 typically 55 min to go",
+"trajectory": {
+"excess_now_sec": 150,
+"peak_excess_sec": 150,
+"recovered_min": null,
+"seen": true,
+"local": false,
+"bins": []
+}
+}
+},
+{
+"age_min": 4.0,
+"feed": "receding",
+"alert": {
+"alert_id": "u:unknown",
+"alert_type": "Delays",
+"routes": [
+"A"
+],
+"cause_category": null,
+"header": "Trains are running slowly.",
+"created_at": 1788958113.6875515,
+"active_start": 1788958113.6875515,
+"active_end": null
+},
+"assessment": {
+"alert_id": "u:unknown",
+"routes": [
+"A"
+],
+"cause": "unknown",
+"kind": "delay",
+"station": null,
+"direction": "unknown",
+"where": "A",
+"posted_ts": 1788958113.6875515,
+"age_min": 4.0,
+"stated_end_ts": null,
+"p_clear_15": 0.208,
+"p_clear_30": 0.37,
+"p_clear_60": 0.603,
+"expected_remaining_min": 64.6,
+"basis": "line A",
+"feed": {
+"seen": false,
+"lateness_sec": 0,
+"n_trains": 0,
+"n_held": 0
+},
+"stale_score": 0.37,
+"status": "fresh",
+"text": "an unstated cause on the A \u00b7 posted 8:48 (4 min ago) \u00b7 37% gone within 30 min \u2192 fresh",
+"phase": "starting",
+"active": true,
+"priority": 1,
+"p_gone_30_phase": 0.49,
+"interpretation": "starting \u00b7 posted 4 min ago, nothing in the feed on the A yet; alerts that register do so within 20 min",
+"trajectory": {
+"excess_now_sec": null,
+"peak_excess_sec": 0,
+"recovered_min": null,
+"seen": false,
+"local": false,
+"bins": []
+}
+}
+},
+{
+"age_min": 15.0,
+"feed": "none",
+"alert": {
+"alert_id": "u:signal",
+"alert_type": "Delays",
+"routes": [
+"6"
+],
+"cause_category": "signal",
+"header": "Uptown [6] trains are running with delays because of signal problems at 28 St.",
+"created_at": 1788957453.6875515,
+"active_start": 1788957453.6875515,
+"active_end": null
+},
+"assessment": {
+"alert_id": "u:signal",
+"routes": [
+"6"
+],
+"cause": "signal",
+"kind": "delay",
+"station": "28 St",
+"direction": "N",
+"where": "28 St \u00b7 6 uptown",
+"posted_ts": 1788957453.6875515,
+"age_min": 15.0,
+"stated_end_ts": null,
+"p_clear_15": 0.123,
+"p_clear_30": 0.229,
+"p_clear_60": 0.405,
+"expected_remaining_min": 109.6,
+"basis": "line 6, signal",
+"feed": {
+"seen": false,
+"lateness_sec": 0,
+"n_trains": 0,
+"n_held": 0
+},
+"stale_score": 0.229,
+"status": "aging",
+"text": "signal problems on the 6 at 28 St \u00b7 posted 8:37 (15 min ago) \u00b7 23% gone within 30 min \u2192 aging",
+"phase": "starting",
+"active": true,
+"priority": 1,
+"p_gone_30_phase": 0.49,
+"interpretation": "starting \u00b7 posted 15 min ago, nothing in the feed on the 6 yet; alerts that register do so within 20 min",
+"trajectory": {
+"excess_now_sec": null,
+"peak_excess_sec": 0,
+"recovered_min": null,
+"seen": false,
+"local": false,
+"bins": []
+}
+}
+},
+{
+"age_min": 15.0,
+"feed": "none",
+"alert": {
+"alert_id": "u:end",
+"alert_type": "Delays",
+"routes": [
+"4",
+"6"
+],
+"cause_category": "medical",
+"header": "[4] and [6] trains are delayed in both directions after EMS responded to a sick customer near 59 St.",
+"created_at": 1788957453.6875515,
+"active_start": 1788957453.6875515,
+"active_end": 1788959253.6875515
+},
+"assessment": {
+"alert_id": "u:end",
+"routes": [
+"4",
+"6"
+],
+"cause": "medical",
+"kind": "delay",
+"station": "59 St",
+"direction": "both",
+"where": "59 St \u00b7 4/6 both ways",
+"posted_ts": 1788957453.6875515,
+"age_min": 15.0,
+"stated_end_ts": 1788959253.6875515,
+"p_clear_15": 0.0,
+"p_clear_30": 0.396,
+"p_clear_60": 0.787,
+"expected_remaining_min": 44.1,
+"basis": "all alerts",
+"feed": {
+"seen": false,
+"lateness_sec": 0,
+"n_trains": 0,
+"n_held": 0
+},
+"stale_score": 0.396,
+"status": "aging",
+"text": "a medical call on the 4/6 at 59 St \u00b7 posted 8:37 (15 min ago) \u00b7 MTA's end 9:07 \u00b7 40% gone within 30 min \u2192 aging",
+"phase": "starting",
+"active": true,
+"priority": 1,
+"p_gone_30_phase": 0.49,
+"interpretation": "starting \u00b7 posted 15 min ago, nothing in the feed on the 4/6 yet; alerts that register do so within 20 min",
+"trajectory": {
+"excess_now_sec": null,
+"peak_excess_sec": 0,
+"recovered_min": null,
+"seen": false,
+"local": false,
+"bins": []
+}
+}
+},
+{
+"age_min": 15.0,
+"feed": "none",
+"alert": {
+"alert_id": "u:unknown",
+"alert_type": "Delays",
+"routes": [
+"A"
+],
+"cause_category": null,
+"header": "Trains are running slowly.",
+"created_at": 1788957453.6875515,
+"active_start": 1788957453.6875515,
+"active_end": null
+},
+"assessment": {
+"alert_id": "u:unknown",
+"routes": [
+"A"
+],
+"cause": "unknown",
+"kind": "delay",
+"station": null,
+"direction": "unknown",
+"where": "A",
+"posted_ts": 1788957453.6875515,
+"age_min": 15.0,
+"stated_end_ts": null,
+"p_clear_15": 0.209,
+"p_clear_30": 0.37,
+"p_clear_60": 0.603,
+"expected_remaining_min": 64.5,
+"basis": "line A",
+"feed": {
+"seen": false,
+"lateness_sec": 0,
+"n_trains": 0,
+"n_held": 0
+},
+"stale_score": 0.37,
+"status": "aging",
+"text": "an unstated cause on the A \u00b7 posted 8:37 (15 min ago) \u00b7 37% gone within 30 min \u2192 aging",
+"phase": "starting",
+"active": true,
+"priority": 1,
+"p_gone_30_phase": 0.49,
+"interpretation": "starting \u00b7 posted 15 min ago, nothing in the feed on the A yet; alerts that register do so within 20 min",
+"trajectory": {
+"excess_now_sec": null,
+"peak_excess_sec": 0,
+"recovered_min": null,
+"seen": false,
+"local": false,
+"bins": []
+}
+}
+},
+{
+"age_min": 15.0,
+"feed": "late",
+"alert": {
+"alert_id": "u:signal",
+"alert_type": "Delays",
+"routes": [
+"6"
+],
+"cause_category": "signal",
+"header": "Uptown [6] trains are running with delays because of signal problems at 28 St.",
+"created_at": 1788957453.6875515,
+"active_start": 1788957453.6875515,
+"active_end": null
+},
+"assessment": {
+"alert_id": "u:signal",
+"routes": [
+"6"
+],
+"cause": "signal",
+"kind": "delay",
+"station": "28 St",
+"direction": "N",
+"where": "28 St \u00b7 6 uptown",
+"posted_ts": 1788957453.6875515,
+"age_min": 15.0,
+"stated_end_ts": null,
+"p_clear_15": 0.123,
+"p_clear_30": 0.229,
+"p_clear_60": 0.405,
+"expected_remaining_min": 109.6,
+"basis": "line 6, signal",
+"feed": {
+"seen": true,
+"lateness_sec": 300,
+"n_trains": 6,
+"n_held": 1
+},
+"stale_score": 0.229,
+"status": "active",
+"text": "signal problems on the 6 at 28 St \u00b7 posted 8:37 (15 min ago) \u00b7 23% gone within 30 min \u00b7 gaps 5 min over the timetable's, 1 held \u2192 active",
+"phase": "in effect",
+"active": true,
+"priority": 0,
+"p_gone_30_phase": 0.266,
+"interpretation": "in effect \u00b7 trains 5 min late on the 6, 15 min in \u00b7 typically 110 min to go",
+"trajectory": {
+"excess_now_sec": 300,
+"peak_excess_sec": 300,
+"recovered_min": null,
+"seen": true,
+"local": false,
+"bins": []
+}
+}
+},
+{
+"age_min": 15.0,
+"feed": "late",
+"alert": {
+"alert_id": "u:end",
+"alert_type": "Delays",
+"routes": [
+"4",
+"6"
+],
+"cause_category": "medical",
+"header": "[4] and [6] trains are delayed in both directions after EMS responded to a sick customer near 59 St.",
+"created_at": 1788957453.6875515,
+"active_start": 1788957453.6875515,
+"active_end": 1788959253.6875515
+},
+"assessment": {
+"alert_id": "u:end",
+"routes": [
+"4",
+"6"
+],
+"cause": "medical",
+"kind": "delay",
+"station": "59 St",
+"direction": "both",
+"where": "59 St \u00b7 4/6 both ways",
+"posted_ts": 1788957453.6875515,
+"age_min": 15.0,
+"stated_end_ts": 1788959253.6875515,
+"p_clear_15": 0.0,
+"p_clear_30": 0.396,
+"p_clear_60": 0.787,
+"expected_remaining_min": 44.1,
+"basis": "all alerts",
+"feed": {
+"seen": true,
+"lateness_sec": 300,
+"n_trains": 6,
+"n_held": 1
+},
+"stale_score": 0.25,
+"status": "active",
+"text": "a medical call on the 4/6 at 59 St \u00b7 posted 8:37 (15 min ago) \u00b7 MTA's end 9:07 \u00b7 40% gone within 30 min \u00b7 gaps 5 min over the timetable's, 1 held \u2192 active",
+"phase": "in effect",
+"active": true,
+"priority": 0,
+"p_gone_30_phase": 0.33,
+"interpretation": "in effect \u00b7 trains 5 min late on the 4/6, 15 min in \u00b7 typically 44 min to go",
+"trajectory": {
+"excess_now_sec": 300,
+"peak_excess_sec": 300,
+"recovered_min": null,
+"seen": true,
+"local": false,
+"bins": []
+}
+}
+},
+{
+"age_min": 15.0,
+"feed": "late",
+"alert": {
+"alert_id": "u:unknown",
+"alert_type": "Delays",
+"routes": [
+"A"
+],
+"cause_category": null,
+"header": "Trains are running slowly.",
+"created_at": 1788957453.6875515,
+"active_start": 1788957453.6875515,
+"active_end": null
+},
+"assessment": {
+"alert_id": "u:unknown",
+"routes": [
+"A"
+],
+"cause": "unknown",
+"kind": "delay",
+"station": null,
+"direction": "unknown",
+"where": "A",
+"posted_ts": 1788957453.6875515,
+"age_min": 15.0,
+"stated_end_ts": null,
+"p_clear_15": 0.209,
+"p_clear_30": 0.37,
+"p_clear_60": 0.603,
+"expected_remaining_min": 64.5,
+"basis": "line A",
+"feed": {
+"seen": false,
+"lateness_sec": 0,
+"n_trains": 0,
+"n_held": 0
+},
+"stale_score": 0.37,
+"status": "aging",
+"text": "an unstated cause on the A \u00b7 posted 8:37 (15 min ago) \u00b7 37% gone within 30 min \u2192 aging",
+"phase": "starting",
+"active": true,
+"priority": 1,
+"p_gone_30_phase": 0.49,
+"interpretation": "starting \u00b7 posted 15 min ago, nothing in the feed on the A yet; alerts that register do so within 20 min",
+"trajectory": {
+"excess_now_sec": null,
+"peak_excess_sec": 0,
+"recovered_min": null,
+"seen": false,
+"local": false,
+"bins": []
+}
+}
+},
+{
+"age_min": 15.0,
+"feed": "normal",
+"alert": {
+"alert_id": "u:signal",
+"alert_type": "Delays",
+"routes": [
+"6"
+],
+"cause_category": "signal",
+"header": "Uptown [6] trains are running with delays because of signal problems at 28 St.",
+"created_at": 1788957453.6875515,
+"active_start": 1788957453.6875515,
+"active_end": null
+},
+"assessment": {
+"alert_id": "u:signal",
+"routes": [
+"6"
+],
+"cause": "signal",
+"kind": "delay",
+"station": "28 St",
+"direction": "N",
+"where": "28 St \u00b7 6 uptown",
+"posted_ts": 1788957453.6875515,
+"age_min": 15.0,
+"stated_end_ts": null,
+"p_clear_15": 0.123,
+"p_clear_30": 0.229,
+"p_clear_60": 0.405,
+"expected_remaining_min": 109.6,
+"basis": "line 6, signal",
+"feed": {
+"seen": true,
+"lateness_sec": 60,
+"n_trains": 5,
+"n_held": 0
+},
+"stale_score": 0.5,
+"status": "likely stale",
+"text": "signal problems on the 6 at 28 St \u00b7 posted 8:37 (15 min ago) \u00b7 23% gone within 30 min \u00b7 trains at normal spacing now \u2192 likely stale",
+"phase": "starting",
+"active": true,
+"priority": 1,
+"p_gone_30_phase": 0.49,
+"interpretation": "starting \u00b7 posted 15 min ago, nothing in the feed on the 6 yet; alerts that register do so within 20 min",
+"trajectory": {
+"excess_now_sec": 60,
+"peak_excess_sec": 0,
+"recovered_min": null,
+"seen": false,
+"local": false,
+"bins": []
+}
+}
+},
+{
+"age_min": 15.0,
+"feed": "normal",
+"alert": {
+"alert_id": "u:end",
+"alert_type": "Delays",
+"routes": [
+"4",
+"6"
+],
+"cause_category": "medical",
+"header": "[4] and [6] trains are delayed in both directions after EMS responded to a sick customer near 59 St.",
+"created_at": 1788957453.6875515,
+"active_start": 1788957453.6875515,
+"active_end": 1788959253.6875515
+},
+"assessment": {
+"alert_id": "u:end",
+"routes": [
+"4",
+"6"
+],
+"cause": "medical",
+"kind": "delay",
+"station": "59 St",
+"direction": "both",
+"where": "59 St \u00b7 4/6 both ways",
+"posted_ts": 1788957453.6875515,
+"age_min": 15.0,
+"stated_end_ts": 1788959253.6875515,
+"p_clear_15": 0.0,
+"p_clear_30": 0.396,
+"p_clear_60": 0.787,
+"expected_remaining_min": 44.1,
+"basis": "all alerts",
+"feed": {
+"seen": true,
+"lateness_sec": 30,
+"n_trains": 9,
+"n_held": 0
+},
+"stale_score": 0.396,
+"status": "aging",
+"text": "a medical call on the 4/6 at 59 St \u00b7 posted 8:37 (15 min ago) \u00b7 MTA's end 9:07 \u00b7 40% gone within 30 min \u00b7 trains at normal spacing now \u2192 aging",
+"phase": "starting",
+"active": true,
+"priority": 1,
+"p_gone_30_phase": 0.49,
+"interpretation": "starting \u00b7 posted 15 min ago, nothing in the feed on the 4/6 yet; alerts that register do so within 20 min",
+"trajectory": {
+"excess_now_sec": 30,
+"peak_excess_sec": 0,
+"recovered_min": null,
+"seen": false,
+"local": false,
+"bins": []
+}
+}
+},
+{
+"age_min": 15.0,
+"feed": "normal",
+"alert": {
+"alert_id": "u:unknown",
+"alert_type": "Delays",
+"routes": [
+"A"
+],
+"cause_category": null,
+"header": "Trains are running slowly.",
+"created_at": 1788957453.6875515,
+"active_start": 1788957453.6875515,
+"active_end": null
+},
+"assessment": {
+"alert_id": "u:unknown",
+"routes": [
+"A"
+],
+"cause": "unknown",
+"kind": "delay",
+"station": null,
+"direction": "unknown",
+"where": "A",
+"posted_ts": 1788957453.6875515,
+"age_min": 15.0,
+"stated_end_ts": null,
+"p_clear_15": 0.209,
+"p_clear_30": 0.37,
+"p_clear_60": 0.603,
+"expected_remaining_min": 64.5,
+"basis": "line A",
+"feed": {
+"seen": false,
+"lateness_sec": 0,
+"n_trains": 0,
+"n_held": 0
+},
+"stale_score": 0.37,
+"status": "aging",
+"text": "an unstated cause on the A \u00b7 posted 8:37 (15 min ago) \u00b7 37% gone within 30 min \u2192 aging",
+"phase": "starting",
+"active": true,
+"priority": 1,
+"p_gone_30_phase": 0.49,
+"interpretation": "starting \u00b7 posted 15 min ago, nothing in the feed on the A yet; alerts that register do so within 20 min",
+"trajectory": {
+"excess_now_sec": null,
+"peak_excess_sec": 0,
+"recovered_min": null,
+"seen": false,
+"local": false,
+"bins": []
+}
+}
+},
+{
+"age_min": 15.0,
+"feed": "thin",
+"alert": {
+"alert_id": "u:signal",
+"alert_type": "Delays",
+"routes": [
+"6"
+],
+"cause_category": "signal",
+"header": "Uptown [6] trains are running with delays because of signal problems at 28 St.",
+"created_at": 1788957453.6875515,
+"active_start": 1788957453.6875515,
+"active_end": null
+},
+"assessment": {
+"alert_id": "u:signal",
+"routes": [
+"6"
+],
+"cause": "signal",
+"kind": "delay",
+"station": "28 St",
+"direction": "N",
+"where": "28 St \u00b7 6 uptown",
+"posted_ts": 1788957453.6875515,
+"age_min": 15.0,
+"stated_end_ts": null,
+"p_clear_15": 0.123,
+"p_clear_30": 0.229,
+"p_clear_60": 0.405,
+"expected_remaining_min": 109.6,
+"basis": "line 6, signal",
+"feed": {
+"seen": true,
+"lateness_sec": 60,
+"n_trains": 1,
+"n_held": 0
+},
+"stale_score": 0.229,
+"status": "aging",
+"text": "signal problems on the 6 at 28 St \u00b7 posted 8:37 (15 min ago) \u00b7 23% gone within 30 min \u00b7 trains at normal spacing now \u2192 aging",
+"phase": "starting",
+"active": true,
+"priority": 1,
+"p_gone_30_phase": 0.49,
+"interpretation": "starting \u00b7 posted 15 min ago, nothing in the feed on the 6 yet; alerts that register do so within 20 min",
+"trajectory": {
+"excess_now_sec": null,
+"peak_excess_sec": 0,
+"recovered_min": null,
+"seen": false,
+"local": false,
+"bins": []
+}
+}
+},
+{
+"age_min": 15.0,
+"feed": "thin",
+"alert": {
+"alert_id": "u:end",
+"alert_type": "Delays",
+"routes": [
+"4",
+"6"
+],
+"cause_category": "medical",
+"header": "[4] and [6] trains are delayed in both directions after EMS responded to a sick customer near 59 St.",
+"created_at": 1788957453.6875515,
+"active_start": 1788957453.6875515,
+"active_end": 1788959253.6875515
+},
+"assessment": {
+"alert_id": "u:end",
+"routes": [
+"4",
+"6"
+],
+"cause": "medical",
+"kind": "delay",
+"station": "59 St",
+"direction": "both",
+"where": "59 St \u00b7 4/6 both ways",
+"posted_ts": 1788957453.6875515,
+"age_min": 15.0,
+"stated_end_ts": 1788959253.6875515,
+"p_clear_15": 0.0,
+"p_clear_30": 0.396,
+"p_clear_60": 0.787,
+"expected_remaining_min": 44.1,
+"basis": "all alerts",
+"feed": {
+"seen": true,
+"lateness_sec": 60,
+"n_trains": 1,
+"n_held": 0
+},
+"stale_score": 0.396,
+"status": "aging",
+"text": "a medical call on the 4/6 at 59 St \u00b7 posted 8:37 (15 min ago) \u00b7 MTA's end 9:07 \u00b7 40% gone within 30 min \u00b7 trains at normal spacing now \u2192 aging",
+"phase": "starting",
+"active": true,
+"priority": 1,
+"p_gone_30_phase": 0.49,
+"interpretation": "starting \u00b7 posted 15 min ago, nothing in the feed on the 4/6 yet; alerts that register do so within 20 min",
+"trajectory": {
+"excess_now_sec": null,
+"peak_excess_sec": 0,
+"recovered_min": null,
+"seen": false,
+"local": false,
+"bins": []
+}
+}
+},
+{
+"age_min": 15.0,
+"feed": "thin",
+"alert": {
+"alert_id": "u:unknown",
+"alert_type": "Delays",
+"routes": [
+"A"
+],
+"cause_category": null,
+"header": "Trains are running slowly.",
+"created_at": 1788957453.6875515,
+"active_start": 1788957453.6875515,
+"active_end": null
+},
+"assessment": {
+"alert_id": "u:unknown",
+"routes": [
+"A"
+],
+"cause": "unknown",
+"kind": "delay",
+"station": null,
+"direction": "unknown",
+"where": "A",
+"posted_ts": 1788957453.6875515,
+"age_min": 15.0,
+"stated_end_ts": null,
+"p_clear_15": 0.209,
+"p_clear_30": 0.37,
+"p_clear_60": 0.603,
+"expected_remaining_min": 64.5,
+"basis": "line A",
+"feed": {
+"seen": false,
+"lateness_sec": 0,
+"n_trains": 0,
+"n_held": 0
+},
+"stale_score": 0.37,
+"status": "aging",
+"text": "an unstated cause on the A \u00b7 posted 8:37 (15 min ago) \u00b7 37% gone within 30 min \u2192 aging",
+"phase": "starting",
+"active": true,
+"priority": 1,
+"p_gone_30_phase": 0.49,
+"interpretation": "starting \u00b7 posted 15 min ago, nothing in the feed on the A yet; alerts that register do so within 20 min",
+"trajectory": {
+"excess_now_sec": null,
+"peak_excess_sec": 0,
+"recovered_min": null,
+"seen": false,
+"local": false,
+"bins": []
+}
+}
+},
+{
+"age_min": 15.0,
+"feed": "held-only",
+"alert": {
+"alert_id": "u:signal",
+"alert_type": "Delays",
+"routes": [
+"6"
+],
+"cause_category": "signal",
+"header": "Uptown [6] trains are running with delays because of signal problems at 28 St.",
+"created_at": 1788957453.6875515,
+"active_start": 1788957453.6875515,
+"active_end": null
+},
+"assessment": {
+"alert_id": "u:signal",
+"routes": [
+"6"
+],
+"cause": "signal",
+"kind": "delay",
+"station": "28 St",
+"direction": "N",
+"where": "28 St \u00b7 6 uptown",
+"posted_ts": 1788957453.6875515,
+"age_min": 15.0,
+"stated_end_ts": null,
+"p_clear_15": 0.123,
+"p_clear_30": 0.229,
+"p_clear_60": 0.405,
+"expected_remaining_min": 109.6,
+"basis": "line 6, signal",
+"feed": {
+"seen": true,
+"lateness_sec": 0,
+"n_trains": 4,
+"n_held": 2
+},
+"stale_score": 0.229,
+"status": "active",
+"text": "signal problems on the 6 at 28 St \u00b7 posted 8:37 (15 min ago) \u00b7 23% gone within 30 min \u00b7 trains at normal spacing now \u2192 active",
+"phase": "waning",
+"active": true,
+"priority": 2,
+"p_gone_30_phase": 0.43,
+"interpretation": "waning \u00b7 trains back to normal on the 6 \u00b7 43% of such alerts gone within 30 min",
+"trajectory": {
+"excess_now_sec": 0,
+"peak_excess_sec": 0,
+"recovered_min": null,
+"seen": true,
+"local": false,
+"bins": []
+}
+}
+},
+{
+"age_min": 15.0,
+"feed": "held-only",
+"alert": {
+"alert_id": "u:end",
+"alert_type": "Delays",
+"routes": [
+"4",
+"6"
+],
+"cause_category": "medical",
+"header": "[4] and [6] trains are delayed in both directions after EMS responded to a sick customer near 59 St.",
+"created_at": 1788957453.6875515,
+"active_start": 1788957453.6875515,
+"active_end": 1788959253.6875515
+},
+"assessment": {
+"alert_id": "u:end",
+"routes": [
+"4",
+"6"
+],
+"cause": "medical",
+"kind": "delay",
+"station": "59 St",
+"direction": "both",
+"where": "59 St \u00b7 4/6 both ways",
+"posted_ts": 1788957453.6875515,
+"age_min": 15.0,
+"stated_end_ts": 1788959253.6875515,
+"p_clear_15": 0.0,
+"p_clear_30": 0.396,
+"p_clear_60": 0.787,
+"expected_remaining_min": 44.1,
+"basis": "all alerts",
+"feed": {
+"seen": true,
+"lateness_sec": 0,
+"n_trains": 4,
+"n_held": 2
+},
+"stale_score": 0.25,
+"status": "active",
+"text": "a medical call on the 4/6 at 59 St \u00b7 posted 8:37 (15 min ago) \u00b7 MTA's end 9:07 \u00b7 40% gone within 30 min \u00b7 trains at normal spacing now \u2192 active",
+"phase": "waning",
+"active": true,
+"priority": 2,
+"p_gone_30_phase": 0.43,
+"interpretation": "waning \u00b7 trains back to normal on the 4/6 \u00b7 43% of such alerts gone within 30 min",
+"trajectory": {
+"excess_now_sec": 0,
+"peak_excess_sec": 0,
+"recovered_min": null,
+"seen": true,
+"local": false,
+"bins": []
+}
+}
+},
+{
+"age_min": 15.0,
+"feed": "held-only",
+"alert": {
+"alert_id": "u:unknown",
+"alert_type": "Delays",
+"routes": [
+"A"
+],
+"cause_category": null,
+"header": "Trains are running slowly.",
+"created_at": 1788957453.6875515,
+"active_start": 1788957453.6875515,
+"active_end": null
+},
+"assessment": {
+"alert_id": "u:unknown",
+"routes": [
+"A"
+],
+"cause": "unknown",
+"kind": "delay",
+"station": null,
+"direction": "unknown",
+"where": "A",
+"posted_ts": 1788957453.6875515,
+"age_min": 15.0,
+"stated_end_ts": null,
+"p_clear_15": 0.209,
+"p_clear_30": 0.37,
+"p_clear_60": 0.603,
+"expected_remaining_min": 64.5,
+"basis": "line A",
+"feed": {
+"seen": false,
+"lateness_sec": 0,
+"n_trains": 0,
+"n_held": 0
+},
+"stale_score": 0.37,
+"status": "aging",
+"text": "an unstated cause on the A \u00b7 posted 8:37 (15 min ago) \u00b7 37% gone within 30 min \u2192 aging",
+"phase": "starting",
+"active": true,
+"priority": 1,
+"p_gone_30_phase": 0.49,
+"interpretation": "starting \u00b7 posted 15 min ago, nothing in the feed on the A yet; alerts that register do so within 20 min",
+"trajectory": {
+"excess_now_sec": null,
+"peak_excess_sec": 0,
+"recovered_min": null,
+"seen": false,
+"local": false,
+"bins": []
+}
+}
+},
+{
+"age_min": 15.0,
+"feed": "receding",
+"alert": {
+"alert_id": "u:signal",
+"alert_type": "Delays",
+"routes": [
+"6"
+],
+"cause_category": "signal",
+"header": "Uptown [6] trains are running with delays because of signal problems at 28 St.",
+"created_at": 1788957453.6875515,
+"active_start": 1788957453.6875515,
+"active_end": null
+},
+"assessment": {
+"alert_id": "u:signal",
+"routes": [
+"6"
+],
+"cause": "signal",
+"kind": "delay",
+"station": "28 St",
+"direction": "N",
+"where": "28 St \u00b7 6 uptown",
+"posted_ts": 1788957453.6875515,
+"age_min": 15.0,
+"stated_end_ts": null,
+"p_clear_15": 0.123,
+"p_clear_30": 0.229,
+"p_clear_60": 0.405,
+"expected_remaining_min": 109.6,
+"basis": "line 6, signal",
+"feed": {
+"seen": true,
+"lateness_sec": 150,
+"n_trains": 4,
+"n_held": 0
+},
+"stale_score": 0.229,
+"status": "active",
+"text": "signal problems on the 6 at 28 St \u00b7 posted 8:37 (15 min ago) \u00b7 23% gone within 30 min \u00b7 gaps 2 min over the timetable's \u2192 active",
+"phase": "in effect",
+"active": true,
+"priority": 0,
+"p_gone_30_phase": 0.266,
+"interpretation": "in effect \u00b7 trains 2 min late on the 6, 15 min in \u00b7 typically 110 min to go",
+"trajectory": {
+"excess_now_sec": 150,
+"peak_excess_sec": 150,
+"recovered_min": null,
+"seen": true,
+"local": false,
+"bins": []
+}
+}
+},
+{
+"age_min": 15.0,
+"feed": "receding",
+"alert": {
+"alert_id": "u:end",
+"alert_type": "Delays",
+"routes": [
+"4",
+"6"
+],
+"cause_category": "medical",
+"header": "[4] and [6] trains are delayed in both directions after EMS responded to a sick customer near 59 St.",
+"created_at": 1788957453.6875515,
+"active_start": 1788957453.6875515,
+"active_end": 1788959253.6875515
+},
+"assessment": {
+"alert_id": "u:end",
+"routes": [
+"4",
+"6"
+],
+"cause": "medical",
+"kind": "delay",
+"station": "59 St",
+"direction": "both",
+"where": "59 St \u00b7 4/6 both ways",
+"posted_ts": 1788957453.6875515,
+"age_min": 15.0,
+"stated_end_ts": 1788959253.6875515,
+"p_clear_15": 0.0,
+"p_clear_30": 0.396,
+"p_clear_60": 0.787,
+"expected_remaining_min": 44.1,
+"basis": "all alerts",
+"feed": {
+"seen": true,
+"lateness_sec": 150,
+"n_trains": 4,
+"n_held": 0
+},
+"stale_score": 0.25,
+"status": "active",
+"text": "a medical call on the 4/6 at 59 St \u00b7 posted 8:37 (15 min ago) \u00b7 MTA's end 9:07 \u00b7 40% gone within 30 min \u00b7 gaps 2 min over the timetable's \u2192 active",
+"phase": "in effect",
+"active": true,
+"priority": 0,
+"p_gone_30_phase": 0.33,
+"interpretation": "in effect \u00b7 trains 2 min late on the 4/6, 15 min in \u00b7 typically 44 min to go",
+"trajectory": {
+"excess_now_sec": 150,
+"peak_excess_sec": 150,
+"recovered_min": null,
+"seen": true,
+"local": false,
+"bins": []
+}
+}
+},
+{
+"age_min": 15.0,
+"feed": "receding",
+"alert": {
+"alert_id": "u:unknown",
+"alert_type": "Delays",
+"routes": [
+"A"
+],
+"cause_category": null,
+"header": "Trains are running slowly.",
+"created_at": 1788957453.6875515,
+"active_start": 1788957453.6875515,
+"active_end": null
+},
+"assessment": {
+"alert_id": "u:unknown",
+"routes": [
+"A"
+],
+"cause": "unknown",
+"kind": "delay",
+"station": null,
+"direction": "unknown",
+"where": "A",
+"posted_ts": 1788957453.6875515,
+"age_min": 15.0,
+"stated_end_ts": null,
+"p_clear_15": 0.209,
+"p_clear_30": 0.37,
+"p_clear_60": 0.603,
+"expected_remaining_min": 64.5,
+"basis": "line A",
+"feed": {
+"seen": false,
+"lateness_sec": 0,
+"n_trains": 0,
+"n_held": 0
+},
+"stale_score": 0.37,
+"status": "aging",
+"text": "an unstated cause on the A \u00b7 posted 8:37 (15 min ago) \u00b7 37% gone within 30 min \u2192 aging",
+"phase": "starting",
+"active": true,
+"priority": 1,
+"p_gone_30_phase": 0.49,
+"interpretation": "starting \u00b7 posted 15 min ago, nothing in the feed on the A yet; alerts that register do so within 20 min",
+"trajectory": {
+"excess_now_sec": null,
+"peak_excess_sec": 0,
+"recovered_min": null,
+"seen": false,
+"local": false,
+"bins": []
+}
+}
+},
+{
+"age_min": 45.0,
+"feed": "none",
+"alert": {
+"alert_id": "u:signal",
+"alert_type": "Delays",
+"routes": [
+"6"
+],
+"cause_category": "signal",
+"header": "Uptown [6] trains are running with delays because of signal problems at 28 St.",
+"created_at": 1788955653.6875515,
+"active_start": 1788955653.6875515,
+"active_end": null
+},
+"assessment": {
+"alert_id": "u:signal",
+"routes": [
+"6"
+],
+"cause": "signal",
+"kind": "delay",
+"station": "28 St",
+"direction": "N",
+"where": "28 St \u00b7 6 uptown",
+"posted_ts": 1788955653.6875515,
+"age_min": 45.0,
+"stated_end_ts": null,
+"p_clear_15": 0.123,
+"p_clear_30": 0.229,
+"p_clear_60": 0.405,
+"expected_remaining_min": 107.9,
+"basis": "line 6, signal",
+"feed": {
+"seen": false,
+"lateness_sec": 0,
+"n_trains": 0,
+"n_held": 0
+},
+"stale_score": 0.229,
+"status": "aging",
+"text": "signal problems on the 6 at 28 St \u00b7 posted 8:07 (45 min ago) \u00b7 23% gone within 30 min \u2192 aging",
+"phase": "unconfirmed",
+"active": false,
+"priority": 3,
+"p_gone_30_phase": 0.514,
+"interpretation": "no sign in the feed \u00b7 nothing in the feed on the 6 45 min after posting \u00b7 51% of such alerts gone within 30 min",
+"trajectory": {
+"excess_now_sec": null,
+"peak_excess_sec": 0,
+"recovered_min": null,
+"seen": false,
+"local": false,
+"bins": []
+}
+}
+},
+{
+"age_min": 45.0,
+"feed": "none",
+"alert": {
+"alert_id": "u:end",
+"alert_type": "Delays",
+"routes": [
+"4",
+"6"
+],
+"cause_category": "medical",
+"header": "[4] and [6] trains are delayed in both directions after EMS responded to a sick customer near 59 St.",
+"created_at": 1788955653.6875515,
+"active_start": 1788955653.6875515,
+"active_end": 1788957453.6875515
+},
+"assessment": {
+"alert_id": "u:end",
+"routes": [
+"4",
+"6"
+],
+"cause": "medical",
+"kind": "delay",
+"station": "59 St",
+"direction": "both",
+"where": "59 St \u00b7 4/6 both ways",
+"posted_ts": 1788955653.6875515,
+"age_min": 45.0,
+"stated_end_ts": 1788957453.6875515,
+"p_clear_15": 0.414,
+"p_clear_30": 0.646,
+"p_clear_60": 0.875,
+"expected_remaining_min": 28.7,
+"basis": "all alerts",
+"feed": {
+"seen": false,
+"lateness_sec": 0,
+"n_trains": 0,
+"n_held": 0
+},
+"stale_score": 0.646,
+"status": "likely stale",
+"text": "a medical call on the 4/6 at 59 St \u00b7 posted 8:07 (45 min ago) \u00b7 MTA's end 8:37 passed \u00b7 65% gone within 30 min \u2192 likely stale",
+"phase": "unconfirmed",
+"active": false,
+"priority": 3,
+"p_gone_30_phase": 0.47,
+"interpretation": "no sign in the feed \u00b7 nothing in the feed on the 4/6 45 min after posting \u00b7 47% of such alerts gone within 30 min",
+"trajectory": {
+"excess_now_sec": null,
+"peak_excess_sec": 0,
+"recovered_min": null,
+"seen": false,
+"local": false,
+"bins": []
+}
+}
+},
+{
+"age_min": 45.0,
+"feed": "none",
+"alert": {
+"alert_id": "u:unknown",
+"alert_type": "Delays",
+"routes": [
+"A"
+],
+"cause_category": null,
+"header": "Trains are running slowly.",
+"created_at": 1788955653.6875515,
+"active_start": 1788955653.6875515,
+"active_end": null
+},
+"assessment": {
+"alert_id": "u:unknown",
+"routes": [
+"A"
+],
+"cause": "unknown",
+"kind": "delay",
+"station": null,
+"direction": "unknown",
+"where": "A",
+"posted_ts": 1788955653.6875515,
+"age_min": 45.0,
+"stated_end_ts": null,
+"p_clear_15": 0.208,
+"p_clear_30": 0.37,
+"p_clear_60": 0.603,
+"expected_remaining_min": 64.4,
+"basis": "line A",
+"feed": {
+"seen": false,
+"lateness_sec": 0,
+"n_trains": 0,
+"n_held": 0
+},
+"stale_score": 0.37,
+"status": "aging",
+"text": "an unstated cause on the A \u00b7 posted 8:07 (45 min ago) \u00b7 37% gone within 30 min \u2192 aging",
+"phase": "unconfirmed",
+"active": false,
+"priority": 3,
+"p_gone_30_phase": 0.47,
+"interpretation": "no sign in the feed \u00b7 nothing in the feed on the A 45 min after posting \u00b7 47% of such alerts gone within 30 min",
+"trajectory": {
+"excess_now_sec": null,
+"peak_excess_sec": 0,
+"recovered_min": null,
+"seen": false,
+"local": false,
+"bins": []
+}
+}
+},
+{
+"age_min": 45.0,
+"feed": "late",
+"alert": {
+"alert_id": "u:signal",
+"alert_type": "Delays",
+"routes": [
+"6"
+],
+"cause_category": "signal",
+"header": "Uptown [6] trains are running with delays because of signal problems at 28 St.",
+"created_at": 1788955653.6875515,
+"active_start": 1788955653.6875515,
+"active_end": null
+},
+"assessment": {
+"alert_id": "u:signal",
+"routes": [
+"6"
+],
+"cause": "signal",
+"kind": "delay",
+"station": "28 St",
+"direction": "N",
+"where": "28 St \u00b7 6 uptown",
+"posted_ts": 1788955653.6875515,
+"age_min": 45.0,
+"stated_end_ts": null,
+"p_clear_15": 0.123,
+"p_clear_30": 0.229,
+"p_clear_60": 0.405,
+"expected_remaining_min": 107.9,
+"basis": "line 6, signal",
+"feed": {
+"seen": true,
+"lateness_sec": 300,
+"n_trains": 6,
+"n_held": 1
+},
+"stale_score": 0.229,
+"status": "active",
+"text": "signal problems on the 6 at 28 St \u00b7 posted 8:07 (45 min ago) \u00b7 23% gone within 30 min \u00b7 gaps 5 min over the timetable's, 1 held \u2192 active",
+"phase": "in effect",
+"active": true,
+"priority": 0,
+"p_gone_30_phase": 0.266,
+"interpretation": "in effect \u00b7 trains 5 min late on the 6, 45 min in \u00b7 typically 108 min to go",
+"trajectory": {
+"excess_now_sec": 300,
+"peak_excess_sec": 300,
+"recovered_min": null,
+"seen": true,
+"local": false,
+"bins": []
+}
+}
+},
+{
+"age_min": 45.0,
+"feed": "late",
+"alert": {
+"alert_id": "u:end",
+"alert_type": "Delays",
+"routes": [
+"4",
+"6"
+],
+"cause_category": "medical",
+"header": "[4] and [6] trains are delayed in both directions after EMS responded to a sick customer near 59 St.",
+"created_at": 1788955653.6875515,
+"active_start": 1788955653.6875515,
+"active_end": 1788957453.6875515
+},
+"assessment": {
+"alert_id": "u:end",
+"routes": [
+"4",
+"6"
+],
+"cause": "medical",
+"kind": "delay",
+"station": "59 St",
+"direction": "both",
+"where": "59 St \u00b7 4/6 both ways",
+"posted_ts": 1788955653.6875515,
+"age_min": 45.0,
+"stated_end_ts": 1788957453.6875515,
+"p_clear_15": 0.414,
+"p_clear_30": 0.646,
+"p_clear_60": 0.875,
+"expected_remaining_min": 28.7,
+"basis": "all alerts",
+"feed": {
+"seen": true,
+"lateness_sec": 300,
+"n_trains": 6,
+"n_held": 1
+},
+"stale_score": 0.25,
+"status": "active",
+"text": "a medical call on the 4/6 at 59 St \u00b7 posted 8:07 (45 min ago) \u00b7 MTA's end 8:37 passed \u00b7 65% gone within 30 min \u00b7 gaps 5 min over the timetable's, 1 held \u2192 active",
+"phase": "in effect",
+"active": true,
+"priority": 0,
+"p_gone_30_phase": 0.33,
+"interpretation": "in effect \u00b7 trains 5 min late on the 4/6, 45 min in \u00b7 typically 29 min to go",
+"trajectory": {
+"excess_now_sec": 300,
+"peak_excess_sec": 300,
+"recovered_min": null,
+"seen": true,
+"local": false,
+"bins": []
+}
+}
+},
+{
+"age_min": 45.0,
+"feed": "late",
+"alert": {
+"alert_id": "u:unknown",
+"alert_type": "Delays",
+"routes": [
+"A"
+],
+"cause_category": null,
+"header": "Trains are running slowly.",
+"created_at": 1788955653.6875515,
+"active_start": 1788955653.6875515,
+"active_end": null
+},
+"assessment": {
+"alert_id": "u:unknown",
+"routes": [
+"A"
+],
+"cause": "unknown",
+"kind": "delay",
+"station": null,
+"direction": "unknown",
+"where": "A",
+"posted_ts": 1788955653.6875515,
+"age_min": 45.0,
+"stated_end_ts": null,
+"p_clear_15": 0.208,
+"p_clear_30": 0.37,
+"p_clear_60": 0.603,
+"expected_remaining_min": 64.4,
+"basis": "line A",
+"feed": {
+"seen": false,
+"lateness_sec": 0,
+"n_trains": 0,
+"n_held": 0
+},
+"stale_score": 0.37,
+"status": "aging",
+"text": "an unstated cause on the A \u00b7 posted 8:07 (45 min ago) \u00b7 37% gone within 30 min \u2192 aging",
+"phase": "unconfirmed",
+"active": false,
+"priority": 3,
+"p_gone_30_phase": 0.47,
+"interpretation": "no sign in the feed \u00b7 nothing in the feed on the A 45 min after posting \u00b7 47% of such alerts gone within 30 min",
+"trajectory": {
+"excess_now_sec": null,
+"peak_excess_sec": 0,
+"recovered_min": null,
+"seen": false,
+"local": false,
+"bins": []
+}
+}
+},
+{
+"age_min": 45.0,
+"feed": "normal",
+"alert": {
+"alert_id": "u:signal",
+"alert_type": "Delays",
+"routes": [
+"6"
+],
+"cause_category": "signal",
+"header": "Uptown [6] trains are running with delays because of signal problems at 28 St.",
+"created_at": 1788955653.6875515,
+"active_start": 1788955653.6875515,
+"active_end": null
+},
+"assessment": {
+"alert_id": "u:signal",
+"routes": [
+"6"
+],
+"cause": "signal",
+"kind": "delay",
+"station": "28 St",
+"direction": "N",
+"where": "28 St \u00b7 6 uptown",
+"posted_ts": 1788955653.6875515,
+"age_min": 45.0,
+"stated_end_ts": null,
+"p_clear_15": 0.123,
+"p_clear_30": 0.229,
+"p_clear_60": 0.405,
+"expected_remaining_min": 107.9,
+"basis": "line 6, signal",
+"feed": {
+"seen": true,
+"lateness_sec": 60,
+"n_trains": 5,
+"n_held": 0
+},
+"stale_score": 0.5,
+"status": "likely stale",
+"text": "signal problems on the 6 at 28 St \u00b7 posted 8:07 (45 min ago) \u00b7 23% gone within 30 min \u00b7 trains at normal spacing now \u2192 likely stale",
+"phase": "unconfirmed",
+"active": false,
+"priority": 3,
+"p_gone_30_phase": 0.514,
+"interpretation": "no sign in the feed \u00b7 nothing in the feed on the 6 45 min after posting \u00b7 51% of such alerts gone within 30 min",
+"trajectory": {
+"excess_now_sec": 60,
+"peak_excess_sec": 0,
+"recovered_min": null,
+"seen": false,
+"local": false,
+"bins": []
+}
+}
+},
+{
+"age_min": 45.0,
+"feed": "normal",
+"alert": {
+"alert_id": "u:end",
+"alert_type": "Delays",
+"routes": [
+"4",
+"6"
+],
+"cause_category": "medical",
+"header": "[4] and [6] trains are delayed in both directions after EMS responded to a sick customer near 59 St.",
+"created_at": 1788955653.6875515,
+"active_start": 1788955653.6875515,
+"active_end": 1788957453.6875515
+},
+"assessment": {
+"alert_id": "u:end",
+"routes": [
+"4",
+"6"
+],
+"cause": "medical",
+"kind": "delay",
+"station": "59 St",
+"direction": "both",
+"where": "59 St \u00b7 4/6 both ways",
+"posted_ts": 1788955653.6875515,
+"age_min": 45.0,
+"stated_end_ts": 1788957453.6875515,
+"p_clear_15": 0.414,
+"p_clear_30": 0.646,
+"p_clear_60": 0.875,
+"expected_remaining_min": 28.7,
+"basis": "all alerts",
+"feed": {
+"seen": true,
+"lateness_sec": 30,
+"n_trains": 9,
+"n_held": 0
+},
+"stale_score": 0.646,
+"status": "likely stale",
+"text": "a medical call on the 4/6 at 59 St \u00b7 posted 8:07 (45 min ago) \u00b7 MTA's end 8:37 passed \u00b7 65% gone within 30 min \u00b7 trains at normal spacing now \u2192 likely stale",
+"phase": "unconfirmed",
+"active": false,
+"priority": 3,
+"p_gone_30_phase": 0.47,
+"interpretation": "no sign in the feed \u00b7 nothing in the feed on the 4/6 45 min after posting \u00b7 47% of such alerts gone within 30 min",
+"trajectory": {
+"excess_now_sec": 30,
+"peak_excess_sec": 0,
+"recovered_min": null,
+"seen": false,
+"local": false,
+"bins": []
+}
+}
+},
+{
+"age_min": 45.0,
+"feed": "normal",
+"alert": {
+"alert_id": "u:unknown",
+"alert_type": "Delays",
+"routes": [
+"A"
+],
+"cause_category": null,
+"header": "Trains are running slowly.",
+"created_at": 1788955653.6875515,
+"active_start": 1788955653.6875515,
+"active_end": null
+},
+"assessment": {
+"alert_id": "u:unknown",
+"routes": [
+"A"
+],
+"cause": "unknown",
+"kind": "delay",
+"station": null,
+"direction": "unknown",
+"where": "A",
+"posted_ts": 1788955653.6875515,
+"age_min": 45.0,
+"stated_end_ts": null,
+"p_clear_15": 0.208,
+"p_clear_30": 0.37,
+"p_clear_60": 0.603,
+"expected_remaining_min": 64.4,
+"basis": "line A",
+"feed": {
+"seen": false,
+"lateness_sec": 0,
+"n_trains": 0,
+"n_held": 0
+},
+"stale_score": 0.37,
+"status": "aging",
+"text": "an unstated cause on the A \u00b7 posted 8:07 (45 min ago) \u00b7 37% gone within 30 min \u2192 aging",
+"phase": "unconfirmed",
+"active": false,
+"priority": 3,
+"p_gone_30_phase": 0.47,
+"interpretation": "no sign in the feed \u00b7 nothing in the feed on the A 45 min after posting \u00b7 47% of such alerts gone within 30 min",
+"trajectory": {
+"excess_now_sec": null,
+"peak_excess_sec": 0,
+"recovered_min": null,
+"seen": false,
+"local": false,
+"bins": []
+}
+}
+},
+{
+"age_min": 45.0,
+"feed": "thin",
+"alert": {
+"alert_id": "u:signal",
+"alert_type": "Delays",
+"routes": [
+"6"
+],
+"cause_category": "signal",
+"header": "Uptown [6] trains are running with delays because of signal problems at 28 St.",
+"created_at": 1788955653.6875515,
+"active_start": 1788955653.6875515,
+"active_end": null
+},
+"assessment": {
+"alert_id": "u:signal",
+"routes": [
+"6"
+],
+"cause": "signal",
+"kind": "delay",
+"station": "28 St",
+"direction": "N",
+"where": "28 St \u00b7 6 uptown",
+"posted_ts": 1788955653.6875515,
+"age_min": 45.0,
+"stated_end_ts": null,
+"p_clear_15": 0.123,
+"p_clear_30": 0.229,
+"p_clear_60": 0.405,
+"expected_remaining_min": 107.9,
+"basis": "line 6, signal",
+"feed": {
+"seen": true,
+"lateness_sec": 60,
+"n_trains": 1,
+"n_held": 0
+},
+"stale_score": 0.229,
+"status": "aging",
+"text": "signal problems on the 6 at 28 St \u00b7 posted 8:07 (45 min ago) \u00b7 23% gone within 30 min \u00b7 trains at normal spacing now \u2192 aging",
+"phase": "unconfirmed",
+"active": false,
+"priority": 3,
+"p_gone_30_phase": 0.514,
+"interpretation": "no sign in the feed \u00b7 nothing in the feed on the 6 45 min after posting \u00b7 51% of such alerts gone within 30 min",
+"trajectory": {
+"excess_now_sec": null,
+"peak_excess_sec": 0,
+"recovered_min": null,
+"seen": false,
+"local": false,
+"bins": []
+}
+}
+},
+{
+"age_min": 45.0,
+"feed": "thin",
+"alert": {
+"alert_id": "u:end",
+"alert_type": "Delays",
+"routes": [
+"4",
+"6"
+],
+"cause_category": "medical",
+"header": "[4] and [6] trains are delayed in both directions after EMS responded to a sick customer near 59 St.",
+"created_at": 1788955653.6875515,
+"active_start": 1788955653.6875515,
+"active_end": 1788957453.6875515
+},
+"assessment": {
+"alert_id": "u:end",
+"routes": [
+"4",
+"6"
+],
+"cause": "medical",
+"kind": "delay",
+"station": "59 St",
+"direction": "both",
+"where": "59 St \u00b7 4/6 both ways",
+"posted_ts": 1788955653.6875515,
+"age_min": 45.0,
+"stated_end_ts": 1788957453.6875515,
+"p_clear_15": 0.414,
+"p_clear_30": 0.646,
+"p_clear_60": 0.875,
+"expected_remaining_min": 28.7,
+"basis": "all alerts",
+"feed": {
+"seen": true,
+"lateness_sec": 60,
+"n_trains": 1,
+"n_held": 0
+},
+"stale_score": 0.646,
+"status": "likely stale",
+"text": "a medical call on the 4/6 at 59 St \u00b7 posted 8:07 (45 min ago) \u00b7 MTA's end 8:37 passed \u00b7 65% gone within 30 min \u00b7 trains at normal spacing now \u2192 likely stale",
+"phase": "unconfirmed",
+"active": false,
+"priority": 3,
+"p_gone_30_phase": 0.47,
+"interpretation": "no sign in the feed \u00b7 nothing in the feed on the 4/6 45 min after posting \u00b7 47% of such alerts gone within 30 min",
+"trajectory": {
+"excess_now_sec": null,
+"peak_excess_sec": 0,
+"recovered_min": null,
+"seen": false,
+"local": false,
+"bins": []
+}
+}
+},
+{
+"age_min": 45.0,
+"feed": "thin",
+"alert": {
+"alert_id": "u:unknown",
+"alert_type": "Delays",
+"routes": [
+"A"
+],
+"cause_category": null,
+"header": "Trains are running slowly.",
+"created_at": 1788955653.6875515,
+"active_start": 1788955653.6875515,
+"active_end": null
+},
+"assessment": {
+"alert_id": "u:unknown",
+"routes": [
+"A"
+],
+"cause": "unknown",
+"kind": "delay",
+"station": null,
+"direction": "unknown",
+"where": "A",
+"posted_ts": 1788955653.6875515,
+"age_min": 45.0,
+"stated_end_ts": null,
+"p_clear_15": 0.208,
+"p_clear_30": 0.37,
+"p_clear_60": 0.603,
+"expected_remaining_min": 64.4,
+"basis": "line A",
+"feed": {
+"seen": false,
+"lateness_sec": 0,
+"n_trains": 0,
+"n_held": 0
+},
+"stale_score": 0.37,
+"status": "aging",
+"text": "an unstated cause on the A \u00b7 posted 8:07 (45 min ago) \u00b7 37% gone within 30 min \u2192 aging",
+"phase": "unconfirmed",
+"active": false,
+"priority": 3,
+"p_gone_30_phase": 0.47,
+"interpretation": "no sign in the feed \u00b7 nothing in the feed on the A 45 min after posting \u00b7 47% of such alerts gone within 30 min",
+"trajectory": {
+"excess_now_sec": null,
+"peak_excess_sec": 0,
+"recovered_min": null,
+"seen": false,
+"local": false,
+"bins": []
+}
+}
+},
+{
+"age_min": 45.0,
+"feed": "held-only",
+"alert": {
+"alert_id": "u:signal",
+"alert_type": "Delays",
+"routes": [
+"6"
+],
+"cause_category": "signal",
+"header": "Uptown [6] trains are running with delays because of signal problems at 28 St.",
+"created_at": 1788955653.6875515,
+"active_start": 1788955653.6875515,
+"active_end": null
+},
+"assessment": {
+"alert_id": "u:signal",
+"routes": [
+"6"
+],
+"cause": "signal",
+"kind": "delay",
+"station": "28 St",
+"direction": "N",
+"where": "28 St \u00b7 6 uptown",
+"posted_ts": 1788955653.6875515,
+"age_min": 45.0,
+"stated_end_ts": null,
+"p_clear_15": 0.123,
+"p_clear_30": 0.229,
+"p_clear_60": 0.405,
+"expected_remaining_min": 107.9,
+"basis": "line 6, signal",
+"feed": {
+"seen": true,
+"lateness_sec": 0,
+"n_trains": 4,
+"n_held": 2
+},
+"stale_score": 0.229,
+"status": "active",
+"text": "signal problems on the 6 at 28 St \u00b7 posted 8:07 (45 min ago) \u00b7 23% gone within 30 min \u00b7 trains at normal spacing now \u2192 active",
+"phase": "waning",
+"active": true,
+"priority": 2,
+"p_gone_30_phase": 0.43,
+"interpretation": "waning \u00b7 trains back to normal on the 6 \u00b7 43% of such alerts gone within 30 min",
+"trajectory": {
+"excess_now_sec": 0,
+"peak_excess_sec": 0,
+"recovered_min": null,
+"seen": true,
+"local": false,
+"bins": []
+}
+}
+},
+{
+"age_min": 45.0,
+"feed": "held-only",
+"alert": {
+"alert_id": "u:end",
+"alert_type": "Delays",
+"routes": [
+"4",
+"6"
+],
+"cause_category": "medical",
+"header": "[4] and [6] trains are delayed in both directions after EMS responded to a sick customer near 59 St.",
+"created_at": 1788955653.6875515,
+"active_start": 1788955653.6875515,
+"active_end": 1788957453.6875515
+},
+"assessment": {
+"alert_id": "u:end",
+"routes": [
+"4",
+"6"
+],
+"cause": "medical",
+"kind": "delay",
+"station": "59 St",
+"direction": "both",
+"where": "59 St \u00b7 4/6 both ways",
+"posted_ts": 1788955653.6875515,
+"age_min": 45.0,
+"stated_end_ts": 1788957453.6875515,
+"p_clear_15": 0.414,
+"p_clear_30": 0.646,
+"p_clear_60": 0.875,
+"expected_remaining_min": 28.7,
+"basis": "all alerts",
+"feed": {
+"seen": true,
+"lateness_sec": 0,
+"n_trains": 4,
+"n_held": 2
+},
+"stale_score": 0.25,
+"status": "active",
+"text": "a medical call on the 4/6 at 59 St \u00b7 posted 8:07 (45 min ago) \u00b7 MTA's end 8:37 passed \u00b7 65% gone within 30 min \u00b7 trains at normal spacing now \u2192 active",
+"phase": "waning",
+"active": true,
+"priority": 2,
+"p_gone_30_phase": 0.43,
+"interpretation": "waning \u00b7 trains back to normal on the 4/6 \u00b7 43% of such alerts gone within 30 min",
+"trajectory": {
+"excess_now_sec": 0,
+"peak_excess_sec": 0,
+"recovered_min": null,
+"seen": true,
+"local": false,
+"bins": []
+}
+}
+},
+{
+"age_min": 45.0,
+"feed": "held-only",
+"alert": {
+"alert_id": "u:unknown",
+"alert_type": "Delays",
+"routes": [
+"A"
+],
+"cause_category": null,
+"header": "Trains are running slowly.",
+"created_at": 1788955653.6875515,
+"active_start": 1788955653.6875515,
+"active_end": null
+},
+"assessment": {
+"alert_id": "u:unknown",
+"routes": [
+"A"
+],
+"cause": "unknown",
+"kind": "delay",
+"station": null,
+"direction": "unknown",
+"where": "A",
+"posted_ts": 1788955653.6875515,
+"age_min": 45.0,
+"stated_end_ts": null,
+"p_clear_15": 0.208,
+"p_clear_30": 0.37,
+"p_clear_60": 0.603,
+"expected_remaining_min": 64.4,
+"basis": "line A",
+"feed": {
+"seen": false,
+"lateness_sec": 0,
+"n_trains": 0,
+"n_held": 0
+},
+"stale_score": 0.37,
+"status": "aging",
+"text": "an unstated cause on the A \u00b7 posted 8:07 (45 min ago) \u00b7 37% gone within 30 min \u2192 aging",
+"phase": "unconfirmed",
+"active": false,
+"priority": 3,
+"p_gone_30_phase": 0.47,
+"interpretation": "no sign in the feed \u00b7 nothing in the feed on the A 45 min after posting \u00b7 47% of such alerts gone within 30 min",
+"trajectory": {
+"excess_now_sec": null,
+"peak_excess_sec": 0,
+"recovered_min": null,
+"seen": false,
+"local": false,
+"bins": []
+}
+}
+},
+{
+"age_min": 45.0,
+"feed": "receding",
+"alert": {
+"alert_id": "u:signal",
+"alert_type": "Delays",
+"routes": [
+"6"
+],
+"cause_category": "signal",
+"header": "Uptown [6] trains are running with delays because of signal problems at 28 St.",
+"created_at": 1788955653.6875515,
+"active_start": 1788955653.6875515,
+"active_end": null
+},
+"assessment": {
+"alert_id": "u:signal",
+"routes": [
+"6"
+],
+"cause": "signal",
+"kind": "delay",
+"station": "28 St",
+"direction": "N",
+"where": "28 St \u00b7 6 uptown",
+"posted_ts": 1788955653.6875515,
+"age_min": 45.0,
+"stated_end_ts": null,
+"p_clear_15": 0.123,
+"p_clear_30": 0.229,
+"p_clear_60": 0.405,
+"expected_remaining_min": 107.9,
+"basis": "line 6, signal",
+"feed": {
+"seen": true,
+"lateness_sec": 150,
+"n_trains": 4,
+"n_held": 0
+},
+"stale_score": 0.229,
+"status": "active",
+"text": "signal problems on the 6 at 28 St \u00b7 posted 8:07 (45 min ago) \u00b7 23% gone within 30 min \u00b7 gaps 2 min over the timetable's \u2192 active",
+"phase": "in effect",
+"active": true,
+"priority": 0,
+"p_gone_30_phase": 0.266,
+"interpretation": "in effect \u00b7 trains 2 min late on the 6, 45 min in \u00b7 typically 108 min to go",
+"trajectory": {
+"excess_now_sec": 150,
+"peak_excess_sec": 150,
+"recovered_min": null,
+"seen": true,
+"local": false,
+"bins": []
+}
+}
+},
+{
+"age_min": 45.0,
+"feed": "receding",
+"alert": {
+"alert_id": "u:end",
+"alert_type": "Delays",
+"routes": [
+"4",
+"6"
+],
+"cause_category": "medical",
+"header": "[4] and [6] trains are delayed in both directions after EMS responded to a sick customer near 59 St.",
+"created_at": 1788955653.6875515,
+"active_start": 1788955653.6875515,
+"active_end": 1788957453.6875515
+},
+"assessment": {
+"alert_id": "u:end",
+"routes": [
+"4",
+"6"
+],
+"cause": "medical",
+"kind": "delay",
+"station": "59 St",
+"direction": "both",
+"where": "59 St \u00b7 4/6 both ways",
+"posted_ts": 1788955653.6875515,
+"age_min": 45.0,
+"stated_end_ts": 1788957453.6875515,
+"p_clear_15": 0.414,
+"p_clear_30": 0.646,
+"p_clear_60": 0.875,
+"expected_remaining_min": 28.7,
+"basis": "all alerts",
+"feed": {
+"seen": true,
+"lateness_sec": 150,
+"n_trains": 4,
+"n_held": 0
+},
+"stale_score": 0.25,
+"status": "active",
+"text": "a medical call on the 4/6 at 59 St \u00b7 posted 8:07 (45 min ago) \u00b7 MTA's end 8:37 passed \u00b7 65% gone within 30 min \u00b7 gaps 2 min over the timetable's \u2192 active",
+"phase": "in effect",
+"active": true,
+"priority": 0,
+"p_gone_30_phase": 0.33,
+"interpretation": "in effect \u00b7 trains 2 min late on the 4/6, 45 min in \u00b7 typically 29 min to go",
+"trajectory": {
+"excess_now_sec": 150,
+"peak_excess_sec": 150,
+"recovered_min": null,
+"seen": true,
+"local": false,
+"bins": []
+}
+}
+},
+{
+"age_min": 45.0,
+"feed": "receding",
+"alert": {
+"alert_id": "u:unknown",
+"alert_type": "Delays",
+"routes": [
+"A"
+],
+"cause_category": null,
+"header": "Trains are running slowly.",
+"created_at": 1788955653.6875515,
+"active_start": 1788955653.6875515,
+"active_end": null
+},
+"assessment": {
+"alert_id": "u:unknown",
+"routes": [
+"A"
+],
+"cause": "unknown",
+"kind": "delay",
+"station": null,
+"direction": "unknown",
+"where": "A",
+"posted_ts": 1788955653.6875515,
+"age_min": 45.0,
+"stated_end_ts": null,
+"p_clear_15": 0.208,
+"p_clear_30": 0.37,
+"p_clear_60": 0.603,
+"expected_remaining_min": 64.4,
+"basis": "line A",
+"feed": {
+"seen": false,
+"lateness_sec": 0,
+"n_trains": 0,
+"n_held": 0
+},
+"stale_score": 0.37,
+"status": "aging",
+"text": "an unstated cause on the A \u00b7 posted 8:07 (45 min ago) \u00b7 37% gone within 30 min \u2192 aging",
+"phase": "unconfirmed",
+"active": false,
+"priority": 3,
+"p_gone_30_phase": 0.47,
+"interpretation": "no sign in the feed \u00b7 nothing in the feed on the A 45 min after posting \u00b7 47% of such alerts gone within 30 min",
+"trajectory": {
+"excess_now_sec": null,
+"peak_excess_sec": 0,
+"recovered_min": null,
+"seen": false,
+"local": false,
+"bins": []
+}
+}
+},
+{
+"age_min": 250.0,
+"feed": "none",
+"alert": {
+"alert_id": "u:signal",
+"alert_type": "Delays",
+"routes": [
+"6"
+],
+"cause_category": "signal",
+"header": "Uptown [6] trains are running with delays because of signal problems at 28 St.",
+"created_at": 1788943353.6875515,
+"active_start": 1788943353.6875515,
+"active_end": null
+},
+"assessment": {
+"alert_id": "u:signal",
+"routes": [
+"6"
+],
+"cause": "signal",
+"kind": "delay",
+"station": "28 St",
+"direction": "N",
+"where": "28 St \u00b7 6 uptown",
+"posted_ts": 1788943353.6875515,
+"age_min": 250.0,
+"stated_end_ts": null,
+"p_clear_15": 0.121,
+"p_clear_30": 0.229,
+"p_clear_60": 0.405,
+"expected_remaining_min": 71.0,
+"basis": "line 6, signal",
+"feed": {
+"seen": false,
+"lateness_sec": 0,
+"n_trains": 0,
+"n_held": 0
+},
+"stale_score": 0.229,
+"status": "aging",
+"text": "signal problems on the 6 at 28 St \u00b7 posted 4:42 (250 min ago) \u00b7 23% gone within 30 min \u2192 aging",
+"phase": "stale",
+"active": false,
+"priority": 4,
+"p_gone_30_phase": 0.41,
+"interpretation": "stale \u00b7 posted 4 h ago with nothing in the feed on the 6 since \u00b7 41% of such alerts gone within 30 min",
+"trajectory": {
+"excess_now_sec": null,
+"peak_excess_sec": 0,
+"recovered_min": null,
+"seen": false,
+"local": false,
+"bins": []
+}
+}
+},
+{
+"age_min": 250.0,
+"feed": "none",
+"alert": {
+"alert_id": "u:end",
+"alert_type": "Delays",
+"routes": [
+"4",
+"6"
+],
+"cause_category": "medical",
+"header": "[4] and [6] trains are delayed in both directions after EMS responded to a sick customer near 59 St.",
+"created_at": 1788943353.6875515,
+"active_start": 1788943353.6875515,
+"active_end": 1788945153.6875515
+},
+"assessment": {
+"alert_id": "u:end",
+"routes": [
+"4",
+"6"
+],
+"cause": "medical",
+"kind": "delay",
+"station": "59 St",
+"direction": "both",
+"where": "59 St \u00b7 4/6 both ways",
+"posted_ts": 1788943353.6875515,
+"age_min": 250.0,
+"stated_end_ts": 1788945153.6875515,
+"p_clear_15": 0.988,
+"p_clear_30": 0.99,
+"p_clear_60": 0.995,
+"expected_remaining_min": 0.6,
+"basis": "all alerts",
+"feed": {
+"seen": false,
+"lateness_sec": 0,
+"n_trains": 0,
+"n_held": 0
+},
+"stale_score": 0.99,
+"status": "likely stale",
+"text": "a medical call on the 4/6 at 59 St \u00b7 posted 4:42 (250 min ago) \u00b7 MTA's end 5:12 passed \u00b7 99% gone within 30 min \u2192 likely stale",
+"phase": "stale",
+"active": false,
+"priority": 4,
+"p_gone_30_phase": 0.41,
+"interpretation": "stale \u00b7 posted 4 h ago with nothing in the feed on the 4/6 since \u00b7 41% of such alerts gone within 30 min",
+"trajectory": {
+"excess_now_sec": null,
+"peak_excess_sec": 0,
+"recovered_min": null,
+"seen": false,
+"local": false,
+"bins": []
+}
+}
+},
+{
+"age_min": 250.0,
+"feed": "none",
+"alert": {
+"alert_id": "u:unknown",
+"alert_type": "Delays",
+"routes": [
+"A"
+],
+"cause_category": null,
+"header": "Trains are running slowly.",
+"created_at": 1788943353.6875515,
+"active_start": 1788943353.6875515,
+"active_end": null
+},
+"assessment": {
+"alert_id": "u:unknown",
+"routes": [
+"A"
+],
+"cause": "unknown",
+"kind": "delay",
+"station": null,
+"direction": "unknown",
+"where": "A",
+"posted_ts": 1788943353.6875515,
+"age_min": 250.0,
+"stated_end_ts": null,
+"p_clear_15": 0.207,
+"p_clear_30": 0.371,
+"p_clear_60": 0.606,
+"expected_remaining_min": 53.0,
+"basis": "line A",
+"feed": {
+"seen": false,
+"lateness_sec": 0,
+"n_trains": 0,
+"n_held": 0
+},
+"stale_score": 0.371,
+"status": "aging",
+"text": "an unstated cause on the A \u00b7 posted 4:42 (250 min ago) \u00b7 37% gone within 30 min \u2192 aging",
+"phase": "stale",
+"active": false,
+"priority": 4,
+"p_gone_30_phase": 0.41,
+"interpretation": "stale \u00b7 posted 4 h ago with nothing in the feed on the A since \u00b7 41% of such alerts gone within 30 min",
+"trajectory": {
+"excess_now_sec": null,
+"peak_excess_sec": 0,
+"recovered_min": null,
+"seen": false,
+"local": false,
+"bins": []
+}
+}
+},
+{
+"age_min": 250.0,
+"feed": "late",
+"alert": {
+"alert_id": "u:signal",
+"alert_type": "Delays",
+"routes": [
+"6"
+],
+"cause_category": "signal",
+"header": "Uptown [6] trains are running with delays because of signal problems at 28 St.",
+"created_at": 1788943353.6875515,
+"active_start": 1788943353.6875515,
+"active_end": null
+},
+"assessment": {
+"alert_id": "u:signal",
+"routes": [
+"6"
+],
+"cause": "signal",
+"kind": "delay",
+"station": "28 St",
+"direction": "N",
+"where": "28 St \u00b7 6 uptown",
+"posted_ts": 1788943353.6875515,
+"age_min": 250.0,
+"stated_end_ts": null,
+"p_clear_15": 0.121,
+"p_clear_30": 0.229,
+"p_clear_60": 0.405,
+"expected_remaining_min": 71.0,
+"basis": "line 6, signal",
+"feed": {
+"seen": true,
+"lateness_sec": 300,
+"n_trains": 6,
+"n_held": 1
+},
+"stale_score": 0.229,
+"status": "active",
+"text": "signal problems on the 6 at 28 St \u00b7 posted 4:42 (250 min ago) \u00b7 23% gone within 30 min \u00b7 gaps 5 min over the timetable's, 1 held \u2192 active",
+"phase": "in effect",
+"active": true,
+"priority": 0,
+"p_gone_30_phase": 0.266,
+"interpretation": "in effect \u00b7 trains 5 min late on the 6, 250 min in \u00b7 typically 71 min to go",
+"trajectory": {
+"excess_now_sec": 300,
+"peak_excess_sec": 300,
+"recovered_min": null,
+"seen": true,
+"local": false,
+"bins": []
+}
+}
+},
+{
+"age_min": 250.0,
+"feed": "late",
+"alert": {
+"alert_id": "u:end",
+"alert_type": "Delays",
+"routes": [
+"4",
+"6"
+],
+"cause_category": "medical",
+"header": "[4] and [6] trains are delayed in both directions after EMS responded to a sick customer near 59 St.",
+"created_at": 1788943353.6875515,
+"active_start": 1788943353.6875515,
+"active_end": 1788945153.6875515
+},
+"assessment": {
+"alert_id": "u:end",
+"routes": [
+"4",
+"6"
+],
+"cause": "medical",
+"kind": "delay",
+"station": "59 St",
+"direction": "both",
+"where": "59 St \u00b7 4/6 both ways",
+"posted_ts": 1788943353.6875515,
+"age_min": 250.0,
+"stated_end_ts": 1788945153.6875515,
+"p_clear_15": 0.988,
+"p_clear_30": 0.99,
+"p_clear_60": 0.995,
+"expected_remaining_min": 0.6,
+"basis": "all alerts",
+"feed": {
+"seen": true,
+"lateness_sec": 300,
+"n_trains": 6,
+"n_held": 1
+},
+"stale_score": 0.25,
+"status": "active",
+"text": "a medical call on the 4/6 at 59 St \u00b7 posted 4:42 (250 min ago) \u00b7 MTA's end 5:12 passed \u00b7 99% gone within 30 min \u00b7 gaps 5 min over the timetable's, 1 held \u2192 active",
+"phase": "in effect",
+"active": true,
+"priority": 0,
+"p_gone_30_phase": 0.33,
+"interpretation": "in effect \u00b7 trains 5 min late on the 4/6, 250 min in \u00b7 typically 1 min to go",
+"trajectory": {
+"excess_now_sec": 300,
+"peak_excess_sec": 300,
+"recovered_min": null,
+"seen": true,
+"local": false,
+"bins": []
+}
+}
+},
+{
+"age_min": 250.0,
+"feed": "late",
+"alert": {
+"alert_id": "u:unknown",
+"alert_type": "Delays",
+"routes": [
+"A"
+],
+"cause_category": null,
+"header": "Trains are running slowly.",
+"created_at": 1788943353.6875515,
+"active_start": 1788943353.6875515,
+"active_end": null
+},
+"assessment": {
+"alert_id": "u:unknown",
+"routes": [
+"A"
+],
+"cause": "unknown",
+"kind": "delay",
+"station": null,
+"direction": "unknown",
+"where": "A",
+"posted_ts": 1788943353.6875515,
+"age_min": 250.0,
+"stated_end_ts": null,
+"p_clear_15": 0.207,
+"p_clear_30": 0.371,
+"p_clear_60": 0.606,
+"expected_remaining_min": 53.0,
+"basis": "line A",
+"feed": {
+"seen": false,
+"lateness_sec": 0,
+"n_trains": 0,
+"n_held": 0
+},
+"stale_score": 0.371,
+"status": "aging",
+"text": "an unstated cause on the A \u00b7 posted 4:42 (250 min ago) \u00b7 37% gone within 30 min \u2192 aging",
+"phase": "stale",
+"active": false,
+"priority": 4,
+"p_gone_30_phase": 0.41,
+"interpretation": "stale \u00b7 posted 4 h ago with nothing in the feed on the A since \u00b7 41% of such alerts gone within 30 min",
+"trajectory": {
+"excess_now_sec": null,
+"peak_excess_sec": 0,
+"recovered_min": null,
+"seen": false,
+"local": false,
+"bins": []
+}
+}
+},
+{
+"age_min": 250.0,
+"feed": "normal",
+"alert": {
+"alert_id": "u:signal",
+"alert_type": "Delays",
+"routes": [
+"6"
+],
+"cause_category": "signal",
+"header": "Uptown [6] trains are running with delays because of signal problems at 28 St.",
+"created_at": 1788943353.6875515,
+"active_start": 1788943353.6875515,
+"active_end": null
+},
+"assessment": {
+"alert_id": "u:signal",
+"routes": [
+"6"
+],
+"cause": "signal",
+"kind": "delay",
+"station": "28 St",
+"direction": "N",
+"where": "28 St \u00b7 6 uptown",
+"posted_ts": 1788943353.6875515,
+"age_min": 250.0,
+"stated_end_ts": null,
+"p_clear_15": 0.121,
+"p_clear_30": 0.229,
+"p_clear_60": 0.405,
+"expected_remaining_min": 71.0,
+"basis": "line 6, signal",
+"feed": {
+"seen": true,
+"lateness_sec": 60,
+"n_trains": 5,
+"n_held": 0
+},
+"stale_score": 0.5,
+"status": "standing",
+"text": "signal problems on the 6 at 28 St \u00b7 posted 4:42 (250 min ago) \u00b7 23% gone within 30 min \u00b7 trains at normal spacing now \u2192 standing",
+"phase": "stale",
+"active": false,
+"priority": 4,
+"p_gone_30_phase": 0.41,
+"interpretation": "stale \u00b7 posted 4 h ago with nothing in the feed on the 6 since \u00b7 41% of such alerts gone within 30 min",
+"trajectory": {
+"excess_now_sec": 60,
+"peak_excess_sec": 0,
+"recovered_min": null,
+"seen": false,
+"local": false,
+"bins": []
+}
+}
+},
+{
+"age_min": 250.0,
+"feed": "normal",
+"alert": {
+"alert_id": "u:end",
+"alert_type": "Delays",
+"routes": [
+"4",
+"6"
+],
+"cause_category": "medical",
+"header": "[4] and [6] trains are delayed in both directions after EMS responded to a sick customer near 59 St.",
+"created_at": 1788943353.6875515,
+"active_start": 1788943353.6875515,
+"active_end": 1788945153.6875515
+},
+"assessment": {
+"alert_id": "u:end",
+"routes": [
+"4",
+"6"
+],
+"cause": "medical",
+"kind": "delay",
+"station": "59 St",
+"direction": "both",
+"where": "59 St \u00b7 4/6 both ways",
+"posted_ts": 1788943353.6875515,
+"age_min": 250.0,
+"stated_end_ts": 1788945153.6875515,
+"p_clear_15": 0.988,
+"p_clear_30": 0.99,
+"p_clear_60": 0.995,
+"expected_remaining_min": 0.6,
+"basis": "all alerts",
+"feed": {
+"seen": true,
+"lateness_sec": 30,
+"n_trains": 9,
+"n_held": 0
+},
+"stale_score": 0.99,
+"status": "standing",
+"text": "a medical call on the 4/6 at 59 St \u00b7 posted 4:42 (250 min ago) \u00b7 MTA's end 5:12 passed \u00b7 99% gone within 30 min \u00b7 trains at normal spacing now \u2192 standing",
+"phase": "stale",
+"active": false,
+"priority": 4,
+"p_gone_30_phase": 0.41,
+"interpretation": "stale \u00b7 posted 4 h ago with nothing in the feed on the 4/6 since \u00b7 41% of such alerts gone within 30 min",
+"trajectory": {
+"excess_now_sec": 30,
+"peak_excess_sec": 0,
+"recovered_min": null,
+"seen": false,
+"local": false,
+"bins": []
+}
+}
+},
+{
+"age_min": 250.0,
+"feed": "normal",
+"alert": {
+"alert_id": "u:unknown",
+"alert_type": "Delays",
+"routes": [
+"A"
+],
+"cause_category": null,
+"header": "Trains are running slowly.",
+"created_at": 1788943353.6875515,
+"active_start": 1788943353.6875515,
+"active_end": null
+},
+"assessment": {
+"alert_id": "u:unknown",
+"routes": [
+"A"
+],
+"cause": "unknown",
+"kind": "delay",
+"station": null,
+"direction": "unknown",
+"where": "A",
+"posted_ts": 1788943353.6875515,
+"age_min": 250.0,
+"stated_end_ts": null,
+"p_clear_15": 0.207,
+"p_clear_30": 0.371,
+"p_clear_60": 0.606,
+"expected_remaining_min": 53.0,
+"basis": "line A",
+"feed": {
+"seen": false,
+"lateness_sec": 0,
+"n_trains": 0,
+"n_held": 0
+},
+"stale_score": 0.371,
+"status": "aging",
+"text": "an unstated cause on the A \u00b7 posted 4:42 (250 min ago) \u00b7 37% gone within 30 min \u2192 aging",
+"phase": "stale",
+"active": false,
+"priority": 4,
+"p_gone_30_phase": 0.41,
+"interpretation": "stale \u00b7 posted 4 h ago with nothing in the feed on the A since \u00b7 41% of such alerts gone within 30 min",
+"trajectory": {
+"excess_now_sec": null,
+"peak_excess_sec": 0,
+"recovered_min": null,
+"seen": false,
+"local": false,
+"bins": []
+}
+}
+},
+{
+"age_min": 250.0,
+"feed": "thin",
+"alert": {
+"alert_id": "u:signal",
+"alert_type": "Delays",
+"routes": [
+"6"
+],
+"cause_category": "signal",
+"header": "Uptown [6] trains are running with delays because of signal problems at 28 St.",
+"created_at": 1788943353.6875515,
+"active_start": 1788943353.6875515,
+"active_end": null
+},
+"assessment": {
+"alert_id": "u:signal",
+"routes": [
+"6"
+],
+"cause": "signal",
+"kind": "delay",
+"station": "28 St",
+"direction": "N",
+"where": "28 St \u00b7 6 uptown",
+"posted_ts": 1788943353.6875515,
+"age_min": 250.0,
+"stated_end_ts": null,
+"p_clear_15": 0.121,
+"p_clear_30": 0.229,
+"p_clear_60": 0.405,
+"expected_remaining_min": 71.0,
+"basis": "line 6, signal",
+"feed": {
+"seen": true,
+"lateness_sec": 60,
+"n_trains": 1,
+"n_held": 0
+},
+"stale_score": 0.229,
+"status": "aging",
+"text": "signal problems on the 6 at 28 St \u00b7 posted 4:42 (250 min ago) \u00b7 23% gone within 30 min \u00b7 trains at normal spacing now \u2192 aging",
+"phase": "stale",
+"active": false,
+"priority": 4,
+"p_gone_30_phase": 0.41,
+"interpretation": "stale \u00b7 posted 4 h ago with nothing in the feed on the 6 since \u00b7 41% of such alerts gone within 30 min",
+"trajectory": {
+"excess_now_sec": null,
+"peak_excess_sec": 0,
+"recovered_min": null,
+"seen": false,
+"local": false,
+"bins": []
+}
+}
+},
+{
+"age_min": 250.0,
+"feed": "thin",
+"alert": {
+"alert_id": "u:end",
+"alert_type": "Delays",
+"routes": [
+"4",
+"6"
+],
+"cause_category": "medical",
+"header": "[4] and [6] trains are delayed in both directions after EMS responded to a sick customer near 59 St.",
+"created_at": 1788943353.6875515,
+"active_start": 1788943353.6875515,
+"active_end": 1788945153.6875515
+},
+"assessment": {
+"alert_id": "u:end",
+"routes": [
+"4",
+"6"
+],
+"cause": "medical",
+"kind": "delay",
+"station": "59 St",
+"direction": "both",
+"where": "59 St \u00b7 4/6 both ways",
+"posted_ts": 1788943353.6875515,
+"age_min": 250.0,
+"stated_end_ts": 1788945153.6875515,
+"p_clear_15": 0.988,
+"p_clear_30": 0.99,
+"p_clear_60": 0.995,
+"expected_remaining_min": 0.6,
+"basis": "all alerts",
+"feed": {
+"seen": true,
+"lateness_sec": 60,
+"n_trains": 1,
+"n_held": 0
+},
+"stale_score": 0.99,
+"status": "likely stale",
+"text": "a medical call on the 4/6 at 59 St \u00b7 posted 4:42 (250 min ago) \u00b7 MTA's end 5:12 passed \u00b7 99% gone within 30 min \u00b7 trains at normal spacing now \u2192 likely stale",
+"phase": "stale",
+"active": false,
+"priority": 4,
+"p_gone_30_phase": 0.41,
+"interpretation": "stale \u00b7 posted 4 h ago with nothing in the feed on the 4/6 since \u00b7 41% of such alerts gone within 30 min",
+"trajectory": {
+"excess_now_sec": null,
+"peak_excess_sec": 0,
+"recovered_min": null,
+"seen": false,
+"local": false,
+"bins": []
+}
+}
+},
+{
+"age_min": 250.0,
+"feed": "thin",
+"alert": {
+"alert_id": "u:unknown",
+"alert_type": "Delays",
+"routes": [
+"A"
+],
+"cause_category": null,
+"header": "Trains are running slowly.",
+"created_at": 1788943353.6875515,
+"active_start": 1788943353.6875515,
+"active_end": null
+},
+"assessment": {
+"alert_id": "u:unknown",
+"routes": [
+"A"
+],
+"cause": "unknown",
+"kind": "delay",
+"station": null,
+"direction": "unknown",
+"where": "A",
+"posted_ts": 1788943353.6875515,
+"age_min": 250.0,
+"stated_end_ts": null,
+"p_clear_15": 0.207,
+"p_clear_30": 0.371,
+"p_clear_60": 0.606,
+"expected_remaining_min": 53.0,
+"basis": "line A",
+"feed": {
+"seen": false,
+"lateness_sec": 0,
+"n_trains": 0,
+"n_held": 0
+},
+"stale_score": 0.371,
+"status": "aging",
+"text": "an unstated cause on the A \u00b7 posted 4:42 (250 min ago) \u00b7 37% gone within 30 min \u2192 aging",
+"phase": "stale",
+"active": false,
+"priority": 4,
+"p_gone_30_phase": 0.41,
+"interpretation": "stale \u00b7 posted 4 h ago with nothing in the feed on the A since \u00b7 41% of such alerts gone within 30 min",
+"trajectory": {
+"excess_now_sec": null,
+"peak_excess_sec": 0,
+"recovered_min": null,
+"seen": false,
+"local": false,
+"bins": []
+}
+}
+},
+{
+"age_min": 250.0,
+"feed": "held-only",
+"alert": {
+"alert_id": "u:signal",
+"alert_type": "Delays",
+"routes": [
+"6"
+],
+"cause_category": "signal",
+"header": "Uptown [6] trains are running with delays because of signal problems at 28 St.",
+"created_at": 1788943353.6875515,
+"active_start": 1788943353.6875515,
+"active_end": null
+},
+"assessment": {
+"alert_id": "u:signal",
+"routes": [
+"6"
+],
+"cause": "signal",
+"kind": "delay",
+"station": "28 St",
+"direction": "N",
+"where": "28 St \u00b7 6 uptown",
+"posted_ts": 1788943353.6875515,
+"age_min": 250.0,
+"stated_end_ts": null,
+"p_clear_15": 0.121,
+"p_clear_30": 0.229,
+"p_clear_60": 0.405,
+"expected_remaining_min": 71.0,
+"basis": "line 6, signal",
+"feed": {
+"seen": true,
+"lateness_sec": 0,
+"n_trains": 4,
+"n_held": 2
+},
+"stale_score": 0.229,
+"status": "active",
+"text": "signal problems on the 6 at 28 St \u00b7 posted 4:42 (250 min ago) \u00b7 23% gone within 30 min \u00b7 trains at normal spacing now \u2192 active",
+"phase": "waning",
+"active": true,
+"priority": 2,
+"p_gone_30_phase": 0.43,
+"interpretation": "waning \u00b7 trains back to normal on the 6 \u00b7 43% of such alerts gone within 30 min",
+"trajectory": {
+"excess_now_sec": 0,
+"peak_excess_sec": 0,
+"recovered_min": null,
+"seen": true,
+"local": false,
+"bins": []
+}
+}
+},
+{
+"age_min": 250.0,
+"feed": "held-only",
+"alert": {
+"alert_id": "u:end",
+"alert_type": "Delays",
+"routes": [
+"4",
+"6"
+],
+"cause_category": "medical",
+"header": "[4] and [6] trains are delayed in both directions after EMS responded to a sick customer near 59 St.",
+"created_at": 1788943353.6875515,
+"active_start": 1788943353.6875515,
+"active_end": 1788945153.6875515
+},
+"assessment": {
+"alert_id": "u:end",
+"routes": [
+"4",
+"6"
+],
+"cause": "medical",
+"kind": "delay",
+"station": "59 St",
+"direction": "both",
+"where": "59 St \u00b7 4/6 both ways",
+"posted_ts": 1788943353.6875515,
+"age_min": 250.0,
+"stated_end_ts": 1788945153.6875515,
+"p_clear_15": 0.988,
+"p_clear_30": 0.99,
+"p_clear_60": 0.995,
+"expected_remaining_min": 0.6,
+"basis": "all alerts",
+"feed": {
+"seen": true,
+"lateness_sec": 0,
+"n_trains": 4,
+"n_held": 2
+},
+"stale_score": 0.25,
+"status": "active",
+"text": "a medical call on the 4/6 at 59 St \u00b7 posted 4:42 (250 min ago) \u00b7 MTA's end 5:12 passed \u00b7 99% gone within 30 min \u00b7 trains at normal spacing now \u2192 active",
+"phase": "waning",
+"active": true,
+"priority": 2,
+"p_gone_30_phase": 0.43,
+"interpretation": "waning \u00b7 trains back to normal on the 4/6 \u00b7 43% of such alerts gone within 30 min",
+"trajectory": {
+"excess_now_sec": 0,
+"peak_excess_sec": 0,
+"recovered_min": null,
+"seen": true,
+"local": false,
+"bins": []
+}
+}
+},
+{
+"age_min": 250.0,
+"feed": "held-only",
+"alert": {
+"alert_id": "u:unknown",
+"alert_type": "Delays",
+"routes": [
+"A"
+],
+"cause_category": null,
+"header": "Trains are running slowly.",
+"created_at": 1788943353.6875515,
+"active_start": 1788943353.6875515,
+"active_end": null
+},
+"assessment": {
+"alert_id": "u:unknown",
+"routes": [
+"A"
+],
+"cause": "unknown",
+"kind": "delay",
+"station": null,
+"direction": "unknown",
+"where": "A",
+"posted_ts": 1788943353.6875515,
+"age_min": 250.0,
+"stated_end_ts": null,
+"p_clear_15": 0.207,
+"p_clear_30": 0.371,
+"p_clear_60": 0.606,
+"expected_remaining_min": 53.0,
+"basis": "line A",
+"feed": {
+"seen": false,
+"lateness_sec": 0,
+"n_trains": 0,
+"n_held": 0
+},
+"stale_score": 0.371,
+"status": "aging",
+"text": "an unstated cause on the A \u00b7 posted 4:42 (250 min ago) \u00b7 37% gone within 30 min \u2192 aging",
+"phase": "stale",
+"active": false,
+"priority": 4,
+"p_gone_30_phase": 0.41,
+"interpretation": "stale \u00b7 posted 4 h ago with nothing in the feed on the A since \u00b7 41% of such alerts gone within 30 min",
+"trajectory": {
+"excess_now_sec": null,
+"peak_excess_sec": 0,
+"recovered_min": null,
+"seen": false,
+"local": false,
+"bins": []
+}
+}
+},
+{
+"age_min": 250.0,
+"feed": "receding",
+"alert": {
+"alert_id": "u:signal",
+"alert_type": "Delays",
+"routes": [
+"6"
+],
+"cause_category": "signal",
+"header": "Uptown [6] trains are running with delays because of signal problems at 28 St.",
+"created_at": 1788943353.6875515,
+"active_start": 1788943353.6875515,
+"active_end": null
+},
+"assessment": {
+"alert_id": "u:signal",
+"routes": [
+"6"
+],
+"cause": "signal",
+"kind": "delay",
+"station": "28 St",
+"direction": "N",
+"where": "28 St \u00b7 6 uptown",
+"posted_ts": 1788943353.6875515,
+"age_min": 250.0,
+"stated_end_ts": null,
+"p_clear_15": 0.121,
+"p_clear_30": 0.229,
+"p_clear_60": 0.405,
+"expected_remaining_min": 71.0,
+"basis": "line 6, signal",
+"feed": {
+"seen": true,
+"lateness_sec": 150,
+"n_trains": 4,
+"n_held": 0
+},
+"stale_score": 0.229,
+"status": "active",
+"text": "signal problems on the 6 at 28 St \u00b7 posted 4:42 (250 min ago) \u00b7 23% gone within 30 min \u00b7 gaps 2 min over the timetable's \u2192 active",
+"phase": "in effect",
+"active": true,
+"priority": 0,
+"p_gone_30_phase": 0.266,
+"interpretation": "in effect \u00b7 trains 2 min late on the 6, 250 min in \u00b7 typically 71 min to go",
+"trajectory": {
+"excess_now_sec": 150,
+"peak_excess_sec": 150,
+"recovered_min": null,
+"seen": true,
+"local": false,
+"bins": []
+}
+}
+},
+{
+"age_min": 250.0,
+"feed": "receding",
+"alert": {
+"alert_id": "u:end",
+"alert_type": "Delays",
+"routes": [
+"4",
+"6"
+],
+"cause_category": "medical",
+"header": "[4] and [6] trains are delayed in both directions after EMS responded to a sick customer near 59 St.",
+"created_at": 1788943353.6875515,
+"active_start": 1788943353.6875515,
+"active_end": 1788945153.6875515
+},
+"assessment": {
+"alert_id": "u:end",
+"routes": [
+"4",
+"6"
+],
+"cause": "medical",
+"kind": "delay",
+"station": "59 St",
+"direction": "both",
+"where": "59 St \u00b7 4/6 both ways",
+"posted_ts": 1788943353.6875515,
+"age_min": 250.0,
+"stated_end_ts": 1788945153.6875515,
+"p_clear_15": 0.988,
+"p_clear_30": 0.99,
+"p_clear_60": 0.995,
+"expected_remaining_min": 0.6,
+"basis": "all alerts",
+"feed": {
+"seen": true,
+"lateness_sec": 150,
+"n_trains": 4,
+"n_held": 0
+},
+"stale_score": 0.25,
+"status": "active",
+"text": "a medical call on the 4/6 at 59 St \u00b7 posted 4:42 (250 min ago) \u00b7 MTA's end 5:12 passed \u00b7 99% gone within 30 min \u00b7 gaps 2 min over the timetable's \u2192 active",
+"phase": "in effect",
+"active": true,
+"priority": 0,
+"p_gone_30_phase": 0.33,
+"interpretation": "in effect \u00b7 trains 2 min late on the 4/6, 250 min in \u00b7 typically 1 min to go",
+"trajectory": {
+"excess_now_sec": 150,
+"peak_excess_sec": 150,
+"recovered_min": null,
+"seen": true,
+"local": false,
+"bins": []
+}
+}
+},
+{
+"age_min": 250.0,
+"feed": "receding",
+"alert": {
+"alert_id": "u:unknown",
+"alert_type": "Delays",
+"routes": [
+"A"
+],
+"cause_category": null,
+"header": "Trains are running slowly.",
+"created_at": 1788943353.6875515,
+"active_start": 1788943353.6875515,
+"active_end": null
+},
+"assessment": {
+"alert_id": "u:unknown",
+"routes": [
+"A"
+],
+"cause": "unknown",
+"kind": "delay",
+"station": null,
+"direction": "unknown",
+"where": "A",
+"posted_ts": 1788943353.6875515,
+"age_min": 250.0,
+"stated_end_ts": null,
+"p_clear_15": 0.207,
+"p_clear_30": 0.371,
+"p_clear_60": 0.606,
+"expected_remaining_min": 53.0,
+"basis": "line A",
+"feed": {
+"seen": false,
+"lateness_sec": 0,
+"n_trains": 0,
+"n_held": 0
+},
+"stale_score": 0.371,
+"status": "aging",
+"text": "an unstated cause on the A \u00b7 posted 4:42 (250 min ago) \u00b7 37% gone within 30 min \u2192 aging",
+"phase": "stale",
+"active": false,
+"priority": 4,
+"p_gone_30_phase": 0.41,
+"interpretation": "stale \u00b7 posted 4 h ago with nothing in the feed on the A since \u00b7 41% of such alerts gone within 30 min",
+"trajectory": {
+"excess_now_sec": null,
+"peak_excess_sec": 0,
+"recovered_min": null,
+"seen": false,
+"local": false,
+"bins": []
+}
+}
+}
+]
+}

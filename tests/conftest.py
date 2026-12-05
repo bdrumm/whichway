@@ -1,5 +1,11 @@
 from __future__ import annotations
 
+import os
+
+# Avoid Apple Silicon multi-core OpenMP spin-lock stalls inside scikit-learn's HistGradientBoosting during pytest
+os.environ.setdefault("OMP_NUM_THREADS", "1")
+os.environ.setdefault("KMP_BLOCKTIME", "0")
+
 from datetime import date, datetime, timedelta
 
 import pytest

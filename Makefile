@@ -8,7 +8,7 @@ PYTHON := $(VENV)/bin/python
 SITE ?= _site
 PORT ?= 8000
 
-.PHONY: help local venv gtfs site-synthetic site data-branch map-dev serve serve-agent model test relay-test relay-deploy relay-health ios ios-build ios-test ios-ipa ios-testflight ios-organizer ios-fixtures ios-seed lake lake-status lake-nightly lake-sql model-lake bundle bundle-publish replay
+.PHONY: help local venv gtfs site-synthetic site data-branch map-dev serve serve-agent model test relay-test relay-deploy relay-health ios ios-build ios-test ios-ipa ios-testflight ios-organizer ios-fixtures ios-seed lake lake-status lake-nightly lake-sql model-lake bundle bundle-publish replay mirror r2-status
 
 help:
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{ printf "  %-16s %s\n", $$1, $$2 }'
@@ -20,9 +20,15 @@ venv: ## Python environment with the package and the dev tools
 	test -x $(PYTHON) || $(PY) -m venv $(VENV)
 	$(PIP) install -q -U pip && $(PIP) install -q -e ".[dev,lake]"
 
-gtfs: data/gtfs_subway.zip ## The MTA static schedule (downloaded once into data/)
-data/gtfs_subway.zip:
-	mkdir -p data && curl -sSL --retry 3 -o $@ https://rrgtfsfeeds.s3.amazonaws.com/gtfs_subway.zip
+gtfs: ## The MTA static schedule: every published version cached in data/gtfs/, the one whose calendar covers today selected (data/gtfs_subway.zip links to it)
+	$(PYTHON) -m pipeline.gtfs ensure --cache data/gtfs --link data/gtfs_subway.zip
+data/gtfs_subway.zip: gtfs
+
+mirror: ## The R2 bucket's current windows (the engine's day files) brought down to data/cloud; credentials in .local/r2.env (R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_BUCKET)
+	@set -a; test -f .local/r2.env && . ./.local/r2.env; set +a; $(PYTHON) -m pipeline.mirror sync --dest data/cloud --prune
+
+r2-status: ## What the bucket and data/cloud hold, by table and day
+	@set -a; test -f .local/r2.env && . ./.local/r2.env; set +a; $(PYTHON) -m pipeline.mirror status --dest data/cloud
 
 site-synthetic: ## Offline preview site with recorded feeds and a synthetic history (no network needed)
 	$(PYTHON) -m pipeline.build_site --synthetic --out $(SITE)
@@ -80,6 +86,50 @@ relay-health: ## Ask the deployed relay whether it is configured and its token c
 	test -n "$$u" || { echo "no relay address: set WHICHWAY_TRIP_RELAY in ios/WhichWay/Config/Local.xcconfig"; exit 1; }; \
 	curl -s -m 20 "$${u%/}/v1/health?probe=1"; echo
 
+.PHONY: engine-export engine-seed-merge engine-config engine-seed engine-compare
+ENGINE_URL ?= https://whichway-engine.barond.workers.dev
+
+engine-export: ## This Mac's store → day files laid out like the data branch, for the engine seed (SINCE=YYYY-MM-DD UNTIL=YYYY-MM-DD)
+	$(PYTHON) -m pipeline.export_store_days --db data/mta.sqlite --out data/engine-seed/export $(if $(SINCE),--since $(SINCE)) $(if $(UNTIL),--until $(UNTIL))
+
+engine-seed-merge: ## Merge the export with the data branch into data/engine-seed/merged (branch first for arrivals_all, the Mac last elsewhere) + manifest.json
+	$(PYTHON) -m pipeline.seed_merge --export data/engine-seed/export --branch origin/data --repo . --fetch --out data/engine-seed/merged
+
+engine-config: ## config/stops_of_interest.json for the engine (into data/engine-seed/merged; engine-seed uploads it)
+	$(PYTHON) engine/scripts/engine_config.py --out data/engine-seed/merged
+
+engine-seed: ## Upload data/engine-seed/merged to the R2 bucket, key = path (idempotent via .seeded.json; DRY=1 lists only)
+	engine/scripts/seed_r2.sh data/engine-seed/merged $(if $(DRY),--dry-run)
+
+engine-compare: ## The parallel-run report: engine vs this Mac vs the data branch → docs/engine_compare.md (CLOUD=URL or CLOUD_DIR=dir, DAYS=7, CRITERIA=1)
+	$(PYTHON) -m pipeline.compare_sources $(if $(CLOUD_DIR),--cloud-dir $(CLOUD_DIR),--cloud $(or $(CLOUD),$(ENGINE_URL))) --db data/mta.sqlite --branch origin/data --days $(or $(DAYS),7) --out docs/engine_compare.md $(if $(CRITERIA),--criteria)
+
+.PHONY: engine-test engine-dev engine-deploy engine-migrate engine-health engine-tail engine-smoke engine-vendor
+engine-test: ## The engine's tests (engine/, a Cloudflare Worker + Durable Object; Node's own test runner over a SQLite D1 fake)
+	cd engine && node --test
+
+engine-vendor: ## Refresh engine/vendor/rt-client.js from site/rt-client.js (the boards the engine serves are the site's)
+	cd engine && npm run vendor
+
+engine-dev: ## Run the engine locally (wrangler dev with local D1/R2; POST /admin/tick with ADMIN_KEY from engine/.dev.vars)
+	cd engine && npx wrangler dev --test-scheduled
+
+engine-migrate: ## Apply the D1 migrations to the remote database (after `npx wrangler d1 create whichway-engine`)
+	cd engine && npx wrangler d1 migrations apply whichway-engine --remote
+
+engine-deploy: engine-test ## Deploy the engine Worker (needs the D1 id in engine/wrangler.toml, the R2 bucket and the ADMIN_KEY secret), then start its poller
+	cd engine && npx wrangler deploy
+	@test -n "$$ADMIN_KEY" && curl -sS -X POST -H "x-admin-key: $$ADMIN_KEY" $(ENGINE_URL)/admin/start || echo "set ADMIN_KEY=... to start the poller, or open $(ENGINE_URL)/v1/health once"
+
+engine-health: ## The deployed engine's health: poll age, per-feed status, D1 writes, the last compaction
+	curl -sS $(ENGINE_URL)/v1/health | $(PYTHON) -m json.tool | head -80
+
+engine-tail: ## Stream the deployed engine's logs
+	cd engine && npx wrangler tail
+
+engine-smoke: ## Curl every route of the deployed engine (BASE=... ADMIN_KEY=... engine/scripts/smoke.sh)
+	BASE=$(ENGINE_URL) engine/scripts/smoke.sh
+
 trips-nightly: ## Install a launchd agent that runs `make trips` every night at 23:40 (remove with scripts/trips_agent.sh remove)
 	scripts/trips_agent.sh install
 
@@ -94,7 +144,7 @@ serve-agent: gtfs ## Keep the local server running as a launchd agent: starts at
 	PORT=$(PORT) scripts/serve_agent.sh install
 
 test: ## Python tests (the JS harness and the engine cross-checks included)
-	$(PYTHON) -m pytest -q
+	OMP_NUM_THREADS=1 KMP_BLOCKTIME=0 $(PYTHON) -m pytest -q
 
 ios: ## Open the app in Xcode
 	open ios/WhichWay/WhichWay.xcodeproj

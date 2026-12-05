@@ -1,0 +1,46 @@
+# The data engine: a Durable Object polls the eight MTA feeds every 30 s into D1, a cron compacts D1 into day files
+# in R2 (the bucket is laid out like the git data branch), and the Worker serves live.json, alerts.json, the feeds
+# and per-station reads. Workers Paid (Durable Objects, D1 and R2 beyond the free allowances).
+#   npx wrangler login
+#   npx wrangler d1 create whichway-engine          # paste database_id below
+#   npx wrangler r2 bucket create whichway-lake
+#   npx wrangler d1 migrations apply whichway-engine --remote
+#   npx wrangler secret put ADMIN_KEY
+#   npx wrangler deploy && curl -s https://whichway-engine.<account>.workers.dev/v1/health
+name = "whichway-engine"
+main = "src/index.js"
+compatibility_date = "2025-10-01"
+workers_dev = true
+
+[limits]
+cpu_ms = 300000
+
+[vars]
+SITE_BASE = "https://bdrumm.github.io/whichway/data"
+RETENTION_DAYS = "45"
+
+[[durable_objects.bindings]]
+name = "POLLER"
+class_name = "Poller"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Poller"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "whichway-engine"
+database_id = "REPLACE_WITH_wrangler_d1_create_OUTPUT"
+migrations_dir = "migrations"
+
+[[r2_buckets]]
+binding = "LAKE"
+bucket_name = "whichway-lake"
+
+# hourly compaction at :07; the final pass for yesterday at 05:12 New York (09:12 UTC in summer, 10:12 in winter —
+# the compactor itself decides which of the two is the 05:12 one)
+[triggers]
+crons = ["7 * * * *", "12 9 * * *", "12 10 * * *"]
+
+[observability]
+enabled = true

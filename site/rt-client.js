@@ -216,6 +216,12 @@ export function observeVehicle(key, veh, now, line = null) {
   trainHistory.set(key, { status, stop_id: veh.stop_id, ts: veh.timestamp, lastStopped, lastRun });
   return lastRun;
 }
+/** Forget vehicles not seen for ``maxAgeSec`` (a long-lived caller, like the engine Worker, calls this hourly). */
+export function pruneTrainHistory(now, maxAgeSec = 3 * 3600) {
+  let n = 0;
+  for (const [key, v] of trainHistory) if (v.ts < now - maxAgeSec) { trainHistory.delete(key); n += 1; }
+  return n;
+}
 /** Geometry of the segment a train is on: distance, scheduled run and speed, dead-reckoned metres covered. */
 export function segmentInfo(line, pos, since) {
   if (!line || !pos || pos.stop_idx == null) return null;

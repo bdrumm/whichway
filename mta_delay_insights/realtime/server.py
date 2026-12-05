@@ -59,6 +59,8 @@ class LiveState:
         self.payload: bytes = json.dumps({"status": "starting"}).encode()
         self.alerts_df = None
         self._last_fit = 0.0
+        self._refitting = False
+        self._refit_lock = threading.Lock()
         self.lock = threading.Lock()
         # forecasts made by each snapshot, scored against the arrivals the collector observes later
         self.projections: list[dict] = []
@@ -77,14 +79,14 @@ class LiveState:
             return False
         from datetime import datetime, timedelta
         from ..sources.gtfs_static import NY_TZ
-        from .client_export import export_client_geometry, export_client_schedule
+        from .client_export import LINE_VIEW_ROUTES, export_client_geometry, export_client_schedule
         dt = datetime.fromtimestamp(now, NY_TZ)
         sd = (dt - timedelta(hours=3)).date()
         if sd == self._sched_date:
             return False
         out = self.site_dir / "data"
         out.mkdir(parents=True, exist_ok=True)
-        cs = export_client_schedule(self.static, self.targets, self.journeys, out, dt, self.feeds)
+        cs = export_client_schedule(self.static, self.targets, self.journeys, out, dt, self.feeds, extra_routes=LINE_VIEW_ROUTES)
         # the geometry must describe the same lines, stop for stop: the app maps coordinates onto them by index
         export_client_geometry(self.static, list(cs.get("lines", {})), out, dt)
         self._sched_date = sd
@@ -174,10 +176,26 @@ class LiveState:
         except Exception as exc:
             log.warning("data repository pull failed: %s", exc)
 
+    def _start_refit(self, now: float) -> None:
+        with self._refit_lock:
+            if self._refitting:
+                return
+            self._refitting = True
+            self._last_fit = now
+
+        def _run() -> None:
+            try:
+                self.refit(now)
+            finally:
+                with self._refit_lock:
+                    self._refitting = False
+
+        threading.Thread(target=_run, name="refit", daemon=True).start()
+
     def tick(self) -> None:
         now = time.time()
         if now - self._last_fit > self.refit_every:
-            self.refit(now)
+            self._start_refit(now)
         if self.store is not None and (self._goodservice_at is None or now - self._goodservice_at >= 300):
             self._goodservice_at = now
             threading.Thread(target=self._sample_goodservice, args=(now,), name="goodservice", daemon=True).start()
@@ -228,7 +246,11 @@ class LiveState:
             import pandas as pd
             from .evaluate import evaluate_projections, projections_from_live
             self.projections.extend(projections_from_live(live))
-            if self.store is None or now - self._last_eval < every_sec or not self.projections:
+            if self.store is None:
+                if len(self.projections) > 5000:
+                    self.projections = [x for x in self.projections if x["feed_eta_ts"] > now - 7200][-5000:]
+                return
+            if now - self._last_eval < every_sec or not self.projections:
                 return
             ev = evaluate_projections(pd.DataFrame(self.projections), self.store.arrivals(None, now - 3 * 3600, now))
             scored = set(zip(ev["made_ts"], ev["trip_id"], ev["stop_id"])) if not ev.empty else set()
@@ -314,12 +336,13 @@ class LiveState:
 class Handler(http.server.SimpleHTTPRequestHandler):
     state: LiveState = None  # set by serve()
 
-    def _json(self, obj, status: int = 200) -> None:
+    def _json(self, obj, status: int = 200, cors: bool = True) -> None:
         body = obj if isinstance(obj, bytes) else json.dumps(obj, default=str).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Cache-Control", "no-store")
-        self.send_header("Access-Control-Allow-Origin", "*")
+        if cors:
+            self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -341,22 +364,23 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 live = self.state.last_live
             if path == "/api/health":
                 st = self.state
+                arr_n = st.store.arrivals_count(time.time() - 86400) if st.store is not None else None
                 return self._json({"ok": bool(live), "polls": st.polls, "uptime_sec": time.time() - st.started_at,
                                    "last_poll_age_sec": (time.time() - live["generated_ts"]) if live.get("generated_ts") else None,
                                    "learned_model_ready": bool(st.learned and st.learned.ready), "feeds": st.feeds,
-                                   "store_arrivals": int(len(st.store.arrivals(None, time.time() - 86400, time.time()))) if st.store is not None else None,
+                                   "store_arrivals": arr_n,
                                    "telemetry": st.store.telemetry_count() if st.store is not None else None})
             if not live:
                 return self._json({"error": "no snapshot yet"}, 503)
             if path == "/api/trips":
                 p = self.state.trips_dir() / "trip_review.json"
                 if not p.exists():
-                    return self._json({"error": "no trip review yet", "hint": "POST /api/telemetry or `make trips`"}, 404)
+                    return self._json({"error": "no trip review yet", "hint": "POST /api/telemetry or `make trips`"}, 404, cors=False)
                 try:
                     doc = json.loads(p.read_text())
                 except Exception as exc:
-                    return self._json({"error": f"unreadable review: {exc}"}, 500)
-                return self._json({"generated": doc.get("generated"), "summary": doc.get("summary"), "legs": doc.get("legs")})
+                    return self._json({"error": f"unreadable review: {exc}"}, 500, cors=False)
+                return self._json({"generated": doc.get("generated"), "summary": doc.get("summary"), "legs": doc.get("legs")}, cors=False)
             if path == "/api/routes":
                 return self._json({"generated_ts": live["generated_ts"], "routes": live.get("routes", [])})
             if path == "/api/incidents":
@@ -390,34 +414,34 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if path == "/api/trips/review":
             run = getattr(self.state, "run_trip_review", None)
             if run is None:
-                return self._json({"error": "no trip review here"}, 503)
+                return self._json({"error": "no trip review here"}, 503, cors=False)
             res = run()
-            return self._json(res, 500 if res.get("error") else 200)
+            return self._json(res, 500 if res.get("error") else 200, cors=False)
         if path != "/api/telemetry":
-            return self._json({"error": "unknown endpoint", "endpoints": ["POST /api/telemetry", "POST /api/trips/review"]}, 404)
+            return self._json({"error": "unknown endpoint", "endpoints": ["POST /api/telemetry", "POST /api/trips/review"]}, 404, cors=False)
         try:
             n = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             n = 0
         if n <= 0 or n > 1_000_000:
-            return self._json({"error": "a JSON body of at most 1 MB is required"}, 400)
+            return self._json({"error": "a JSON body of at most 1 MB is required"}, 400, cors=False)
         try:
             body = json.loads(self.rfile.read(n))
         except Exception:
-            return self._json({"error": "invalid JSON"}, 400)
+            return self._json({"error": "invalid JSON"}, 400, cors=False)
         items = body if isinstance(body, list) else [body]
         if not items or not all(isinstance(x, dict) and isinstance(x.get("id"), str) and x["id"] for x in items):
-            return self._json({"error": "each observation is an object with a string id"}, 400)
+            return self._json({"error": "each observation is an object with a string id"}, 400, cors=False)
         store = self.state.store
         if store is None:
-            return self._json({"error": "no store: run serve with --db"}, 503)
+            return self._json({"error": "no store: run serve with --db"}, 503, cors=False)
         stored = store.insert_telemetry(items, received_ts=time.time())
         resp = {"ok": True, "stored": stored}
         schedule = getattr(self.state, "schedule_trip_review", None)
         if schedule is not None:
             schedule()
             resp["review"] = "scheduled"
-        return self._json(resp)
+        return self._json(resp, cors=False)
 
     def log_message(self, fmt, *args):  # quieter
         log.debug(fmt, *args)
@@ -425,7 +449,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
 def serve(site_dir: str | Path, static: StaticGTFS, targets: list[dict], feeds: list[str], store: Store | None, journeys: list | None = None,
           port: int = 8000, interval: float = 30.0, collect: bool = True, sample_stops: set[str] | None = None,
-          learned_path: str | Path | None = None) -> None:
+          learned_path: str | Path | None = None, host: str = "127.0.0.1") -> None:
     state = LiveState(static, targets, feeds, store, journeys=journeys, collect=collect, sample_stops=sample_stops,
                       poll_interval_sec=interval, learned_path=learned_path, site_dir=site_dir)
     stop = threading.Event()
@@ -433,8 +457,8 @@ def serve(site_dir: str | Path, static: StaticGTFS, targets: list[dict], feeds: 
     th.start()
     Handler.state = state
     handler = partial(Handler, directory=str(site_dir))
-    httpd = http.server.ThreadingHTTPServer(("0.0.0.0", port), handler)
-    log.info("serving %s on http://localhost:%d (live every %.0fs)", site_dir, port, interval)
+    httpd = http.server.ThreadingHTTPServer((host, port), handler)
+    log.info("serving %s on http://%s:%d (live every %.0fs)", site_dir, host, port, interval)
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:

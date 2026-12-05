@@ -6,26 +6,31 @@ from pathlib import Path
 
 import pandas as pd
 
-from mta_delay_insights import synthetic
-from mta_delay_insights.sources.gtfs_static import service_midnight
+from mta_delay_insights import config, synthetic
+from mta_delay_insights.sources.gtfs_static import NY_TZ, service_midnight
 from pipeline import build_site, lib
 from tests.conftest import START
 
+GC = {"id": "grand-central-n", "station": "Grand Central", "direction": "N", "routes": ["6", "4"], "label": "GC"}
+USQ = {"id": "union-sq-n", "station": "14 St-Union Sq", "direction": "N", "routes": ["6"], "label": "USQ"}
+JOURNEY = {"id": "usq-59", "label": "Union Sq to 59 St", "legs": [
+    {"from": {"station": "14 St-Union Sq", "direction": "N", "routes": ["6"]}, "to": {"station": "Grand Central", "direction": "N", "routes": ["6"]}},
+    {"transfer_min": 1, "from": {"station": "Grand Central", "direction": "N", "routes": ["4"]}, "to": {"station": "59 St", "direction": "N", "routes": ["4"]}}]}
 
-def test_build_from_data_with_backfill(static, mini_gtfs_dir, tmp_path):
+
+def make_branch_dir(static, data_dir: Path, targets_list=(GC,)) -> tuple[Path, Path, list[str]]:
+    """A synthetic nine-day corridor in the branch layout: six "backfilled" days at every stop (arrivals_all/ plus the
+    backfill manifest), the last three days at the stops of interest (arrivals/), alerts, weather, one collect run.
+    Returns (data dir, targets.json path, the backfilled days)."""
     sc = synthetic.Scenario("t", START, START + timedelta(days=3), START + timedelta(days=9),
                             issues=list(synthetic.SCENARIOS["mixed"]), directions=("N", "S"))
     sim = synthetic.simulate(static, sc)
-    data_dir = tmp_path / "data-branch"; data_dir.mkdir()
-    targets = {"targets": [{"id": "grand-central-n", "station": "Grand Central", "direction": "N", "routes": ["6", "4"], "label": "GC"}],
-               "journeys": [{"id": "usq-59", "label": "Union Sq to 59 St", "legs": [
-                   {"from": {"station": "14 St-Union Sq", "direction": "N", "routes": ["6"]}, "to": {"station": "Grand Central", "direction": "N", "routes": ["6"]}},
-                   {"transfer_min": 1, "from": {"station": "Grand Central", "direction": "N", "routes": ["4"]}, "to": {"station": "59 St", "direction": "N", "routes": ["4"]}}]}],
-               "collect": {"all_stops": True}, "upstream_stops": 6, "route_share_of_entries": 0.5}
-    (tmp_path / "targets.json").write_text(json.dumps(targets))
+    data_dir.mkdir(parents=True, exist_ok=True)
+    targets = {"targets": list(targets_list), "journeys": [JOURNEY], "collect": {"all_stops": True}, "upstream_stops": 6, "route_share_of_entries": 0.5}
+    targets_path = data_dir.parent / f"targets_{data_dir.name}.json"
+    targets_path.write_text(json.dumps(targets))
     stops, _, _ = lib.stops_and_feeds(static, targets)
     arr = sim.arrivals
-    # "backfilled" network days = the first 6 days at every stop; own collection = last 3 days at the stops of interest
     cut = service_midnight(START + timedelta(days=6)).timestamp()
     net = arr[arr["arrival_ts"] < cut].copy(); net["source"] = "subwaydata"; net["train_id"] = "06 0000  BBR/PEL"
     lib.save_network_arrivals(data_dir, net)
@@ -36,12 +41,18 @@ def test_build_from_data_with_backfill(static, mini_gtfs_dir, tmp_path):
     lib.save_alerts(data_dir, sim.alerts, time.time())
     lib.save_context(data_dir, "weather_daily", sim.weather_daily)
     lib.append_run(data_dir, {"kind": "collect", "iso": "x", "polls": 10, "arrivals": 10, "errors": 0, "per_feed": [{"feed": "1234567S", "first_ts": cut, "last_ts": cut + 3000}]})
-    _dd, _tg, _g = str(data_dir), str(tmp_path / "targets.json"), str(mini_gtfs_dir)
+    return data_dir, targets_path, days
 
-    class Args:
-        data_dir = _dd; targets = _tg; gtfs = _g
-        site_src = str(lib.ROOT / "site"); out = str(tmp_path / "site"); no_feeds = True
-    index = build_site.build_from_data(Args)
+
+def build_args(data_dir: Path, targets_path: Path, gtfs, out: Path, **extra):
+    """An argparse-like namespace for ``build_from_data`` (the attributes ``main`` would set, plus ``extra``)."""
+    base = {"data_dir": str(data_dir), "targets": str(targets_path), "gtfs": str(gtfs), "site_src": str(lib.ROOT / "site"), "out": str(out), "no_feeds": True}
+    return type("Args", (), {**base, **extra})
+
+
+def test_build_from_data_with_backfill(static, mini_gtfs_dir, tmp_path):
+    data_dir, targets_path, days = make_branch_dir(static, tmp_path / "data-branch")
+    index = build_site.build_from_data(build_args(data_dir, targets_path, mini_gtfs_dir, tmp_path / "site"))
     out = tmp_path / "site" / "data"
     assert (out / "index.json").exists() and index["targets"]
     st = json.loads((out / "status.json").read_text())
@@ -58,6 +69,50 @@ def test_build_from_data_with_backfill(static, mini_gtfs_dir, tmp_path):
     assert (out / "digest.md").exists() and (out / "climatology.json").exists()
     cs = json.loads((out / "client_schedule.json").read_text())
     assert cs["targets"]["grand-central-n"]["stop_id"] == "631N" and cs["constants"]["hold_sec"] > 0 and cs["feeds"]
+    # without --api-base nothing about the engine is published, and the MTA alerts feed keeps its key
+    assert not any(k in cs for k in ("api_base", "live_url", "assessed_alerts_url", "reports_base", "stations_catalog"))
+    assert cs["alerts_url"] == config.rt_feed_url("subway_alerts_json")
+    assert not any(k in index for k in ("api_base", "live_url"))
+
+
+def _tree(d: Path) -> dict[str, dict]:
+    return {p.relative_to(d).as_posix(): json.loads(p.read_text()) for p in sorted(d.rglob("*.json"))}
+
+
+def test_parallel_build_equals_serial_and_publishes_the_api(static, mini_gtfs_dir, tmp_path):
+    """``--jobs 2`` (worker processes over a snapshot of the store) writes the very same reports and models as the
+    serial build; ``--api-base`` adds the engine's endpoints to index.json and client_schedule.json without touching
+    ``alerts_url``; ``--skip-learned`` leaves a stub card that a bundle's card then replaces in the index."""
+    data_dir, targets_path, _ = make_branch_dir(static, tmp_path / "data-branch", (GC, USQ))
+    now = datetime.combine(START + timedelta(days=10), datetime.min.time(), NY_TZ)      # pinned: the two builds must agree to the second
+    serial = build_site.build_from_data(build_args(data_dir, targets_path, mini_gtfs_dir, tmp_path / "s1", skip_learned=True, jobs=1,
+                                                   api_base="https://whichway-engine.example.workers.dev", now=now))
+    parallel = build_site.build_from_data(build_args(data_dir, targets_path, mini_gtfs_dir, tmp_path / "s2", skip_learned=True, jobs=2, now=now))
+    out1, out2 = tmp_path / "s1" / "data", tmp_path / "s2" / "data"
+    assert [t["id"] for t in serial["targets"]] == ["grand-central-n", "union-sq-n"] == [t["id"] for t in parallel["targets"]]
+    assert all(t["status"] == "ok" for t in serial["targets"])
+    assert _tree(out1 / "reports") == _tree(out2 / "reports"), "the parallel reports differ from the serial ones"
+    assert _tree(out1 / "models") == _tree(out2 / "models"), "the parallel models differ from the serial ones"
+    assert serial["targets"] == parallel["targets"] and serial["models"] == parallel["models"]
+    st1, st2 = json.loads((out1 / "status.json").read_text()), json.loads((out2 / "status.json").read_text())
+    assert st1["jobs"] == 1 and st2["jobs"] == 2 and st1["learned_skipped"]
+    assert st1["gtfs"]["covers_service_date"] is True and st1["gtfs"]["service_date"] == (START + timedelta(days=9)).isoformat(), "00:00 minus 3 h"
+    assert st1["arrivals_total"] == st2["arrivals_total"] and st1["datasets"]["coverage_source"] == "backfill"
+    # the engine's endpoints, only when asked for; the MTA alerts feed under alerts_url either way
+    want = {"api_base": "https://whichway-engine.example.workers.dev/", "live_url": "https://whichway-engine.example.workers.dev/data/live.json",
+            "assessed_alerts_url": "https://whichway-engine.example.workers.dev/data/alerts.json",
+            "reports_base": "https://whichway-engine.example.workers.dev/data/reports/", "stations_catalog": "https://whichway-engine.example.workers.dev/data/stations.json"}
+    cs1, cs2 = json.loads((out1 / "client_schedule.json").read_text()), json.loads((out2 / "client_schedule.json").read_text())
+    assert {k: serial[k] for k in want} == want and {k: cs1[k] for k in want} == want
+    assert not any(k in parallel for k in want) and not any(k in cs2 for k in want)
+    assert cs1["alerts_url"] == cs2["alerts_url"] == config.rt_feed_url("subway_alerts_json")
+    # --skip-learned: a stub card, and the index says so until a bundle installs a real card
+    card = json.loads((out1 / "models" / "arrival.card.json").read_text())
+    assert card["status"] == "skipped" and serial["learned_model"]["status"] == "skipped"
+    (out1 / "models" / "arrival.card.json").write_text(json.dumps({"status": "ok", "n_train": 1200, "trained_at": "x", "evaluation": {"mae_model": 42.5, "mae_schedule": 60.0}}))
+    lm = build_site.refresh_learned_index(out1)
+    assert lm["status"] == "ok" and lm["mae_model"] == 42.5 and json.loads((out1 / "index.json").read_text())["learned_model"]["n_train"] == 1200
+    assert "live_url" in json.loads((out1 / "index.json").read_text()), "the refresh keeps the rest of the index"
 
 
 def test_client_schedule_export(static, tmp_path):
@@ -90,3 +145,7 @@ def test_client_schedule_export(static, tmp_path):
     tx = cs["transfers"]
     assert {o["line"] for o in tx["631N"]} >= {"4_N"} and all(o["stop"] == "631N" and o["min_sec"] == 0 for o in tx["631N"] if o["line"] == "4_N")
     assert all(o["line"].split("_")[0] != "6" for o in tx.get("631N", [])), "never a transfer onto the same route"
+    # the engine's endpoints go in beside the feed URLs when a base is given; alerts_url still means the MTA feed
+    cs2 = export_client_schedule(static, resolved, [], tmp_path, now, feeds, api_base="https://engine.example")
+    assert cs2["api_base"] == "https://engine.example/" and cs2["live_url"] == "https://engine.example/data/live.json"
+    assert cs2["alerts_url"] == cs["alerts_url"] == config.rt_feed_url("subway_alerts_json") and "api_base" not in cs

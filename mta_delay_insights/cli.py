@@ -230,7 +230,7 @@ def cmd_serve(args):
         logging.warning("journeys not resolved: %s", exc); journeys = []
     learned_path = Path(args.db).with_name("arrival.joblib") if args.db else None
     serve(args.site, g, resolved, feeds, store, journeys, port=args.port, interval=args.interval,
-          collect=not args.no_collect, sample_stops=stops, learned_path=learned_path)
+          collect=not args.no_collect, sample_stops=stops, learned_path=learned_path, host=args.host)
 
 
 def cmd_demo(args):
@@ -337,6 +337,7 @@ def build_parser() -> argparse.ArgumentParser:
     sv.add_argument("--db", default="data/mta.sqlite")
     sv.add_argument("--targets", default=None)
     sv.add_argument("--port", type=int, default=8000)
+    sv.add_argument("--host", default="127.0.0.1", help="bind address (default 127.0.0.1; pass 0.0.0.0 to expose on LAN)")
     sv.add_argument("--interval", type=float, default=30)
     sv.add_argument("--all-feeds", action="store_true", help="poll every subway feed (default when targets.json sets collect.all_stops)")
     sv.add_argument("--no-collect", action="store_true", help="serve only; do not persist arrivals into --db")
