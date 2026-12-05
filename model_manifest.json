@@ -1,58 +1,131 @@
 {
- "version": "20261102-0147",
- "built_at": "2026-11-02T01:47:45.135112-05:00",
- "built_ts": 1793602065.135112,
+ "version": "20261205-1003",
+ "built_at": "2026-12-05T10:03:36.736196-05:00",
+ "built_ts": 1796483016.736196,
  "lake": {
   "span": {
-   "first": "2026-05-01",
-   "last": "2026-11-01",
-   "days": 185
+   "first": "2025-11-07",
+   "last": "2026-12-05",
+   "days": 394
   },
-  "archive_days": 184
+  "archive_days": 391
  },
  "models": {
   "client_model": {
-   "generated_at": "2026-11-02T01:47:45.135112-05:00",
-   "eta_samples": 5004931,
+   "generated_at": "2026-12-05T10:03:36.736196-05:00",
+   "eta_samples": 6549016,
    "routes_calibrated": 21,
-   "holds": 557537,
-   "carry_pairs": 48629,
-   "routes_carry": 17,
+   "holds": 698211,
+   "has_hold_hazard": true,
+   "carry_pairs": 928151,
+   "routes_carry": 29,
+   "segment_excess_obs": 1248481,
+   "segment_excess_routes": 26,
    "fitted_on": {
-    "first_day": "2026-09-18",
-    "last_day": "2026-11-01",
-    "arrivals": 9682871,
-    "carry_arrivals": 1497967,
-    "eta_samples": 5021785,
-    "holds": 667405,
+    "first_day": "2026-10-22",
+    "last_day": "2026-12-05",
+    "arrivals": 9108415,
+    "carry_arrivals": 1504874,
+    "eta_samples": 6846825,
+    "holds": 849107,
+    "archive_days": 43,
+    "collector_days": 2,
+    "multi_pick_gtfs": true,
     "source": "lake"
    }
   },
   "delay_model": {
-   "generated_at": 1791839847.0191202,
-   "version": 1
+   "generated_at": 1796483007.085981,
+   "n_events": 3645,
+   "version": 1,
+   "source_path": "delay_model.json",
+   "hazard_model": {
+    "type": "discrete_logistic_hazard",
+    "n_train": 3645,
+    "n_events": 3504,
+    "n_bins": 72,
+    "bin_sec": 300.0,
+    "n_covariates": 16,
+    "bytes": 1708,
+    "holdout_c_index": 0.8056,
+    "holdout_brier_30m": 0.1121,
+    "holdout_ece_30m": 0.0266
+   }
+  },
+  "hazard_model": {
+   "type": "discrete_logistic_hazard",
+   "n_train": 3645,
+   "n_events": 3504,
+   "n_bins": 72,
+   "bin_sec": 300.0,
+   "n_covariates": 16,
+   "bytes": 1708,
+   "holdout_c_index": 0.8056,
+   "holdout_brier_30m": 0.1121,
+   "holdout_ece_30m": 0.0266
   },
   "arrival_model": {
    "status": "ok",
-   "trained_at": 1793600465.896576,
-   "n_train": 6000000,
-   "mae_model": 72.77363605192053,
-   "mae_schedule": 94.89880930060598,
-   "coverage_p10_p90": 0.7999999486943876
+   "trained_at": 1796452644.912894,
+   "n_train": 20000000,
+   "mae_model": 82.20616291638287,
+   "mae_schedule": 108.53747995480813,
+   "coverage_p10_p90": 0.8022539121442731
+  },
+  "client_gbdt": {
+   "version": 1,
+   "format": "vector_leaf_gbdt_q16",
+   "n_trees": 200,
+   "n_features": 23,
+   "bytes": 292154,
+   "gzip_bytes": 47790
+  },
+  "track_graph": {
+   "status": "ok",
+   "trained_at": "2026-12-05T10:00:47.998869-05:00",
+   "n_train": 34621600,
+   "n_params": 578052,
+   "mae_model": 77.80977155865172,
+   "mae_schedule": 108.53747995480813,
+   "coverage_p10_p90": 0.8017588929023297,
+   "crossing_rate": 0.0,
+   "has_meta": true,
+   "has_fp16": true,
+   "fp16_bytes": 1170208
   }
  },
  "files": {
   "arrival.card.json": {
-   "sha256": "ae944030c9555480dce3cad68912be7d0073912b88f2064ec3b47d39309d4641",
-   "bytes": 56519
+   "sha256": "7204fed0e32408720f1327927efe98e1d226d73fd3233ae63d94ee9cf0e0032b",
+   "bytes": 75938
+  },
+  "client_gbdt.json": {
+   "sha256": "206134b124a7ea8cac66b067fcb895e16a7e95454dbbc1fb206a9097b67b54df",
+   "bytes": 292154
+  },
+  "client_gbdt.json.gz": {
+   "sha256": "405e753769c7d50dbd04f8bd7062e610f843a86bb4223f799cc81806ac7c2b42",
+   "bytes": 47790
   },
   "client_model.json": {
-   "sha256": "dc37ac80768fd19a84377c3ef89051c20082b5d854845db480caa8c89f7234ed",
-   "bytes": 26014
+   "sha256": "51c7561ffce1e5c9744209ff3b47e3680834117fef6240951b09aa6eb6330cb0",
+   "bytes": 336463
   },
   "delay_model.json": {
-   "sha256": "e693574790796a18ee29b1f1c3ff06200b21873181380afcec198eb44560b414",
-   "bytes": 140389
+   "sha256": "4033ebf99aedb55c52617e591b0aaf3dff046f51a60feef4bc0b474f423db1c0",
+   "bytes": 323013
+  },
+  "track_graph.card.json": {
+   "sha256": "6d7735f4726bc64d7ba7227413a3cd3b9af40b43cf5bad40859f0e439ac133ab",
+   "bytes": 19753
+  },
+  "track_graph.meta.json": {
+   "sha256": "f02a15393f18315d24e761f62c96ba528d6b759138105d8bb356d96ea109f111",
+   "bytes": 65777
+  },
+  "track_graph_fp16.bin": {
+   "sha256": "14dc3aada4dcff53c5d51a8faf543e563ba959380d93abebfb9b13d443e703fb",
+   "bytes": 1170208
   }
  }
 }
