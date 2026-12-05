@@ -38,8 +38,7 @@ final class MotionTrace {
 
     func add(_ m: MotionSecond) {
         guard startTs != nil else { return }
-        func r(_ x: Double, _ p: Double) -> Double { (x * p).rounded() / p }
-        samples.append([r(m.ts, 10), r(m.stepEnergy, 10000), r(m.pushG, 10000), r(m.shakeG, 10000)])
+        samples.append(encodeMotionTraceRow(m))
     }
 
     /// The route so far, to a partial file (not one the uploads pick up): what survives an app killed mid-route.
@@ -61,7 +60,12 @@ final class MotionTrace {
     }
 
     private func document(_ s: Double, _ tl: TripTimeline?) -> [String: Any] {
-        var doc: [String: Any] = ["startTs": s, "columns": ["ts", "stepEnergy", "pushG", "shakeG"], "seconds": samples]
+        var doc: [String: Any] = [
+            "startTs": s,
+            "columns": motionTraceColumns,
+            "missingSentinel": motionTraceMissingSentinel,
+            "seconds": samples,
+        ]
         if let tl = tl {
             doc["events"] = tl.events.map { ["kind": $0.kind.rawValue, "ts": $0.ts] }
             doc["withdrawnDepartures"] = tl.withdrawnDepartures ?? []

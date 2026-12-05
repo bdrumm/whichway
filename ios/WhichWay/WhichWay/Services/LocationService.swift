@@ -9,6 +9,11 @@ import Observation
 final class LocationService: NSObject, CLLocationManagerDelegate {
     private(set) var status: CLAuthorizationStatus
     private(set) var location: CLLocation?
+    /// Pure telemetry snapshot of the latest valid fix (`horizontalAccuracy >= 0`), including speed, course,
+    /// indoor floor level, and seconds since the previous valid fix.
+    private(set) var lastFixTelemetry: LocationFixTelemetry?
+    /// Previous valid fix telemetry, paired with `lastFixTelemetry` for `classifyUndergroundTransition`.
+    private(set) var previousFixTelemetry: LocationFixTelemetry?
     private(set) var error: String?
     private(set) var locating = false
     /// Continuous fixes are on: a route is in progress.
@@ -23,6 +28,11 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
     }
 
     var authorized: Bool { status == .authorizedWhenInUse || status == .authorizedAlways }
+
+    /// Current underground/surface visibility regime inferred from recent valid fixes.
+    func undergroundState(now: Double = Date().timeIntervalSince1970) -> UndergroundState {
+        classifyUndergroundTransition(prev: previousFixTelemetry, current: lastFixTelemetry, now: now)
+    }
 
     /// The last fix if it is fresh and sure enough to act on: no older than `maxAgeSec` and no less accurate than
     /// `maxAccuracyM`. When the app comes back, the first fix Core Location hands over is often an old one from
@@ -105,8 +115,40 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
 
     nonisolated func locationManager(_ m: CLLocationManager, didUpdateLocations locs: [CLLocation]) {
         let last = locs.last
+        let validSnapshots: [LocationFixTelemetry] = locs.compactMap { l in
+            let lat = l.coordinate.latitude
+            let lon = l.coordinate.longitude
+            let acc = l.horizontalAccuracy
+            guard acc.isFinite, acc >= 0, lat.isFinite, lon.isFinite else { return nil }
+            let ts = l.timestamp.timeIntervalSince1970
+            guard ts.isFinite else { return nil }
+            return LocationFixTelemetry(
+                ts: ts,
+                lat: lat,
+                lon: lon,
+                accuracyM: acc,
+                speedMps: (l.speed.isFinite && l.speed >= 0) ? l.speed : nil,
+                courseDeg: (l.course.isFinite && l.course >= 0) ? l.course : nil,
+                floorLevel: l.floor?.level,
+                secondsSincePrevValidFix: nil
+            )
+        }
         Task { @MainActor in
             if let l = last { self.location = l }
+            for var snap in validSnapshots {
+                if let prev = self.lastFixTelemetry {
+                    if snap.ts > prev.ts {
+                        snap.secondsSincePrevValidFix = snap.ts - prev.ts
+                        self.previousFixTelemetry = prev
+                        self.lastFixTelemetry = snap
+                    } else if snap.ts == prev.ts, snap.accuracyM < prev.accuracyM {
+                        snap.secondsSincePrevValidFix = prev.secondsSincePrevValidFix
+                        self.lastFixTelemetry = snap
+                    }
+                } else {
+                    self.lastFixTelemetry = snap
+                }
+            }
             self.locating = false
         }
     }
