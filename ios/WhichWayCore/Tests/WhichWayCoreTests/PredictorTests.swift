@@ -31,7 +31,7 @@ final class PredictorTests: XCTestCase {
     func testPredictLineMatchesPython() throws {
         let (inp, top) = try loadFixture()
         let expected = try XCTUnwrap(top["expected"] as? [String: Any])
-        XCTAssertEqual(inp.trains.count, 6)
+        XCTAssertEqual(inp.trains.count, 7)
         XCTAssertTrue(inp.trains.last?.timetable == true, "the fixture's timetable trip")
         for sc in inp.scenarios {
             let py = try XCTUnwrap(expected[sc] as? [String: Any], sc)

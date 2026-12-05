@@ -13,8 +13,12 @@ import json
 from datetime import datetime, timedelta
 from pathlib import Path
 
+import numpy as np
+import pandas as pd
+
 from .. import config
 from ..sources.gtfs_static import NY_TZ, StaticGTFS, rt_trip_stem, rt_trip_suffix
+from .client_model import band_at
 from .simulate import DEFAULT_HOLD_EXTRA_SEC, MIN_HEADWAY_SEC
 from .status import HOLD_SEC, STALL_SLACK_SEC
 
@@ -30,6 +34,59 @@ def api_endpoints(api_base: str | None) -> dict:
     base = api_base.rstrip("/") + "/"
     return {"api_base": base, "live_url": base + "data/live.json", "assessed_alerts_url": base + "data/alerts.json",
             "reports_base": base + "data/reports/", "stations_catalog": base + "data/stations.json"}
+
+
+def _canonical_run_times(ev_sd: pd.DataFrame, ev_all: pd.DataFrame, seq: list[str]) -> tuple[list[int | None], dict[str, list[int | None]]]:
+    """Per-adjacent-stop median scheduled run time across daytime trips (06:00-22:00, falling back to all trips),
+    plus per-time-band run times so both daytime express and overnight local trips match their schedule."""
+    n_seg = max(0, len(seq) - 1)
+    if n_seg == 0:
+        return [], {}
+
+    def _collect(df: pd.DataFrame) -> tuple[list[list[float]], list[list[float]], dict[str, list[list[float]]]]:
+        day_vals: list[list[float]] = [[] for _ in range(n_seg)]
+        all_vals: list[list[float]] = [[] for _ in range(n_seg)]
+        band_vals: dict[str, list[list[float]]] = {}
+        if df.empty:
+            return day_vals, all_vals, band_vals
+        has_arr_sec = "arrival_sec" in df.columns
+        gcols = ["service_date", "trip_id"] if "service_date" in df.columns else ["trip_id"]
+        for _, g in df.sort_values("stop_sequence").groupby(gcols, sort=False):
+            stops = g["stop_id"].tolist()
+            ts_list = g["arrival_ts"].astype(float).tolist()
+            at = dict(zip(stops, ts_list))
+            at_sec = dict(zip(stops, g["arrival_sec"].astype(float).tolist())) if has_arr_sec else None
+            for i, (a, b) in enumerate(zip(seq, seq[1:])):
+                ta, tb = at.get(a), at.get(b)
+                if ta is None or tb is None or tb <= ta:
+                    continue
+                dt = tb - ta
+                all_vals[i].append(dt)
+                if at_sec is not None and a in at_sec:
+                    hour = int((at_sec[a] // 3600) % 24)
+                else:
+                    hour = datetime.fromtimestamp(ta, NY_TZ).hour
+                if 6 <= hour < 22:
+                    day_vals[i].append(dt)
+                bname = band_at(ta)
+                bv = band_vals.get(bname)
+                if bv is None:
+                    bv = [[] for _ in range(n_seg)]
+                    band_vals[bname] = bv
+                bv[i].append(dt)
+        return day_vals, all_vals, band_vals
+
+    base_df = ev_sd if not ev_sd.empty else ev_all
+    day_vals, all_vals, _ = _collect(base_df)
+    _, _, band_vals = _collect(ev_all if not ev_all.empty else base_df)
+    run: list[int | None] = []
+    for i in range(n_seg):
+        vals = day_vals[i] or all_vals[i]
+        run.append(int(round(float(np.median(vals)))) if vals else None)
+    run_by_band: dict[str, list[int | None]] = {}
+    for bname, bv in sorted(band_vals.items()):
+        run_by_band[bname] = [int(round(float(np.median(bv[i])))) if bv[i] else run[i] for i in range(n_seg)]
+    return run, run_by_band
 
 
 def export_client_schedule(static: StaticGTFS, resolved: list[dict], journeys: list, out_data: Path, now: datetime,
@@ -65,24 +122,30 @@ def export_client_schedule(static: StaticGTFS, resolved: list[dict], journeys: l
             if not seq:
                 continue
             idx = {s: i for i, s in enumerate(seq)}
-            ev = static.scheduled_stop_events(seq, sd, [r])
-            run, sched = [], []
-            if not ev.empty:
-                tid = ev["trip_id"].value_counts().index[0]
-                trip = ev[ev["trip_id"] == tid].sort_values("stop_sequence")
-                at = dict(zip(trip["stop_id"], trip["arrival_ts"]))
-                for a, b in zip(seq, seq[1:]):
-                    run.append(int(at[b] - at[a]) if a in at and b in at and at[b] > at[a] else None)
-                # every trip today: its scheduled time at the last canonical stop it serves (the browser derives
-                # the time at any earlier stop from the canonical running times)
-                for t_id, g in ev.sort_values("stop_sequence").groupby("trip_id", sort=False):
+            ev_by_day = [static.scheduled_stop_events(seq, day, [r]) for day in days]
+            ev_sd = ev_by_day[0]
+            non_empty = [df for df in ev_by_day if not df.empty]
+            ev_all = pd.concat(non_empty, ignore_index=True) if non_empty else ev_sd
+            run, run_by_band = _canonical_run_times(ev_sd, ev_all, seq)
+            sched = []
+            seen_sched: set[tuple[str, int, int]] = set()
+            for ev_d in non_empty:
+                # every trip across [sd, sd + 1]: its scheduled time at the last canonical stop it serves (the browser
+                # derives the time at any earlier stop from the canonical / time-band running times)
+                for t_id, g in ev_d.sort_values("stop_sequence").groupby("trip_id", sort=False):
                     last = g.iloc[-1]
-                    sched.append([rt_trip_stem(t_id), int(idx[last["stop_id"]]), int(last["arrival_ts"])])
+                    entry = (rt_trip_stem(t_id), int(idx[last["stop_id"]]), int(last["arrival_ts"]))
+                    if entry not in seen_sched:
+                        seen_sched.add(entry)
+                        sched.append(list(entry))
             try:
                 dist = [None if x is None else round(x) for x in static.segment_lengths(r, d)]
             except Exception:
                 dist = []
-            lines[f"{r}_{d}"] = {"stops": seq, "names": [static.stop_name(s) for s in seq], "run_sec": run, "dist_m": dist}
+            line_obj = {"stops": seq, "names": [static.stop_name(s) for s in seq], "run_sec": run, "dist_m": dist}
+            if run_by_band:
+                line_obj["run_sec_by_band"] = run_by_band
+            lines[f"{r}_{d}"] = line_obj
             line_sched[f"{r}_{d}"] = sorted(sched, key=lambda x: x[2])
     transfers = station_transfers(static, lines)
     all_routes = {x for v in config.SUBWAY_FEED_ROUTES.values() for x in v}
@@ -129,10 +192,11 @@ def station_transfers(static: StaticGTFS, lines: dict, default_sec: int = 120, s
             root[ra] = rb
     min_sec: dict[tuple[str, str], int] = {}
     tr = getattr(static, "transfers", None)
+    parents_set = set(parent.values())
     if tr is not None and not tr.empty and {"from_stop_id", "to_stop_id"} <= set(tr.columns):
         for r in tr.itertuples(index=False):
             a, b = str(r.from_stop_id), str(r.to_stop_id)
-            if a in root or b in root or a in parent.values() or b in parent.values():
+            if a in root or b in root or a in parents_set or b in parents_set:
                 union(a, b)
             mt = getattr(r, "min_transfer_time", None)
             try:
@@ -141,29 +205,40 @@ def station_transfers(static: StaticGTFS, lines: dict, default_sec: int = 120, s
             except (TypeError, ValueError):
                 pass
     by_complex: dict[str, list[tuple[str, str]]] = {}
-    for key, ln in lines.items():
-        for sid in ln["stops"]:
-            by_complex.setdefault(find(parent[sid]), []).append((key, sid))
-    out: dict[str, list[dict]] = {}
+    routes_at_stop: dict[str, set[str]] = {}
     for key, ln in lines.items():
         route = key.split("_")[0]
         for sid in ln["stops"]:
-            opts = []
-            for key2, sid2 in by_complex.get(find(parent[sid]), []):
-                if key2 == key or key2.split("_")[0] == route:
-                    continue
-                p1, p2 = parent[sid], parent[sid2]
-                if sid == sid2:
-                    # the same platform, or the one across it (the F and the A at Jay St, the 2 and the 3 at Wall St):
-                    # no walk. transfers.txt gives 180 s for most such pairs, a station-wide allowance rather than a
-                    # walk; the rider's own changes there measured 11 to 17 s (Oct 6 and 8, 2026), and the 3 minutes
-                    # put every route through Jay St behind the one via W 4 St and its forecasts 3 minutes late.
-                    sec = same_platform_sec
-                else:
-                    sec = min_sec.get((p1, p2), min_sec.get((p1, p1), default_sec) if p1 == p2 else default_sec)
-                opts.append({"line": key2, "stop": sid2, "min_sec": int(sec)})
-            if opts:
-                out[sid] = sorted(opts, key=lambda o: o["line"])
+            by_complex.setdefault(find(parent[sid]), []).append((key, sid))
+            routes_at_stop.setdefault(sid, set()).add(route)
+    out: dict[str, list[dict]] = {}
+    for sid, origin_routes in routes_at_stop.items():
+        members = by_complex.get(find(parent[sid]), [])
+        complex_routes = {k.split("_")[0] for k, _ in members}
+        if len(complex_routes) <= 1:
+            continue
+        by_target: dict[tuple[str, str], int] = {}
+        p1 = parent[sid]
+        for key2, sid2 in members:
+            r2 = key2.split("_")[0]
+            # On a single-route platform, no rider ever arrives on another route so same-route entries are never
+            # a transfer. On a shared platform (multiple routes at sid, e.g. A/C/F at Jay St A41N), store EVERY
+            # line serving the complex so each origin route sees all valid cross-route transfers without overwriting.
+            if len(origin_routes) == 1 and r2 in origin_routes:
+                continue
+            p2 = parent[sid2]
+            if sid == sid2:
+                # the same platform, or the one across it (the F and the A at Jay St, the 2 and the 3 at Wall St):
+                # no walk. transfers.txt gives 180 s for most such pairs, a station-wide allowance rather than a
+                # walk; the rider's own changes there measured 11 to 17 s (Oct 6 and 8, 2026), and the 3 minutes
+                # put every route through Jay St behind the one via W 4 St and its forecasts 3 minutes late.
+                sec = same_platform_sec
+            else:
+                sec = min_sec.get((p1, p2), min_sec.get((p1, p1), default_sec) if p1 == p2 else default_sec)
+            tk = (key2, sid2)
+            by_target[tk] = min(by_target[tk], int(sec)) if tk in by_target else int(sec)
+        if by_target:
+            out[sid] = [{"line": k2, "stop": s2, "min_sec": sec} for (k2, s2), sec in sorted(by_target.items())]
     return out
 
 

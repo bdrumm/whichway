@@ -48,7 +48,10 @@ def hold_extra_for(train: LiveTrain, scenario: str, hold_extra: float, hold_mode
         return 0.0
     if hold_model:
         from .client_model import remaining_hold
-        rem = remaining_hold(hold_model, float(train.since_update_sec or 0.0))
+        elapsed = float(train.since_update_sec or 0.0)
+        if train.stalled and not train.holding:
+            elapsed = max(0.0, elapsed - float(train.expected_run_sec or 0.0))
+        rem = remaining_hold(hold_model, elapsed)
         return {"baseline": rem["expected"], "hold_persists": rem["p90"], "clears_now": 0.0}.get(scenario, rem["expected"])
     return hold_extra if scenario == "hold_persists" else 0.0
 
@@ -100,12 +103,11 @@ def simulate_line(trains: list[LiveTrain], static: StaticGTFS, route: str, direc
     seq = static.canonical_stop_sequence(route, direction)
     idx = {s: i for i, s in enumerate(seq)}
     mine = [t for t in trains if str(t.route_id) == str(route) and t.started and (t.direction or direction) == direction and any(s in idx for s, _ in t.stops)]
-    # order by progress: furthest along first (smallest next-stop index; ties by ETA)
+    # order by progress: furthest along first (largest next-stop index; ties by earlier ETA)
     def progress(t: LiveTrain):
-        nxt = next((idx[s] for s, _ in t.stops if s in idx), len(seq))
-        return (-nxt, t.next_eta_ts or now)
+        first = next(((idx[s], e) for s, e in t.stops if s in idx), (len(seq), t.next_eta_ts or now))
+        return (-first[0], first[1])
     mine.sort(key=progress)
-    mine = sorted(mine, key=lambda t: (next((idx[s] for s, _ in t.stops if s in idx), len(seq)), t.next_eta_ts or now), reverse=True)
     projs: list[_Proj] = []
     last_at: dict[str, float] = {}     # stop -> latest projected arrival of a train ahead
     for t in mine:

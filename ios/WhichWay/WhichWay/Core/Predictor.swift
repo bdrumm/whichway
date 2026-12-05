@@ -71,19 +71,23 @@ struct CarryTable: Decodable {
     var slope: [Double]
     var intercept: [Double]
     var residStd: [Double]
+    var p10Off: [Double]?
+    var p90Off: [Double]?
     var n: [Int]
-    enum CodingKeys: String, CodingKey { case slope, intercept, residStd = "resid_std", n }
+    enum CodingKeys: String, CodingKey { case slope, intercept, residStd = "resid_std", p10Off = "p10_off", p90Off = "p90_off", n }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         slope = try c.decodeIfPresent([Double].self, forKey: .slope) ?? []
         intercept = try c.decodeIfPresent([Double].self, forKey: .intercept) ?? []
         residStd = try c.decodeIfPresent([Double].self, forKey: .residStd) ?? []
+        p10Off = try c.decodeIfPresent([Double].self, forKey: .p10Off)
+        p90Off = try c.decodeIfPresent([Double].self, forKey: .p90Off)
         n = try c.decodeIfPresent([Int].self, forKey: .n) ?? []
     }
 }
 
 struct LatenessCarry: Decodable {
-    var maxK: Int = 12
+    var maxK: Int = 20
     var all: CarryTable? = nil
     var byRoute: [String: CarryTable] = [:]
     var byBand: [String: CarryTable] = [:]
@@ -93,12 +97,45 @@ struct LatenessCarry: Decodable {
     init() {}
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        maxK = try c.decodeIfPresent(Int.self, forKey: .maxK) ?? 12
+        maxK = try c.decodeIfPresent(Int.self, forKey: .maxK) ?? 20
         all = try c.decodeIfPresent(CarryTable.self, forKey: .all)
         byRoute = try c.decodeIfPresent([String: CarryTable].self, forKey: .byRoute) ?? [:]
         byBand = try c.decodeIfPresent([String: CarryTable].self, forKey: .byBand) ?? [:]
         byRouteBand = try c.decodeIfPresent([String: [String: CarryTable]].self, forKey: .byRouteBand) ?? [:]
         n = try c.decodeIfPresent(Int.self, forKey: .n) ?? 0
+    }
+}
+
+/// Tier 1 elementary k=1 segment excess profiles: centered median excess per (route, band, "from>to").
+struct SegmentExcess: Decodable {
+    var byRoute: [String: [String: Double]] = [:]
+    var byRouteBand: [String: [String: [String: Double]]] = [:]
+    var n: Int = 0
+    enum CodingKeys: String, CodingKey { case byRoute = "by_route", byRouteBand = "by_route_band", n }
+    init() {}
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        byRoute = try c.decodeIfPresent([String: [String: Double]].self, forKey: .byRoute) ?? [:]
+        byRouteBand = try c.decodeIfPresent([String: [String: [String: Double]]].self, forKey: .byRouteBand) ?? [:]
+        n = try c.decodeIfPresent(Int.self, forKey: .n) ?? 0
+    }
+}
+
+/// Empirical error correlation rho between feed and state estimates (either a single scalar or per-k array).
+enum BlendRho: Decodable {
+    case scalar(Double)
+    case byK([Double])
+    init(from decoder: Decoder) throws {
+        let c = try decoder.singleValueContainer()
+        if let arr = try? c.decode([Double].self) { self = .byK(arr) }
+        else if let v = try? c.decode(Double.self) { self = .scalar(v) }
+        else { self = .scalar(Predictor.defaultBlendRho) }
+    }
+    func at(_ k: Int) -> Double {
+        switch self {
+        case .scalar(let v): return v
+        case .byK(let arr): return (k >= 1 && k <= arr.count) ? arr[k - 1] : Predictor.defaultBlendRho
+        }
     }
 }
 
@@ -108,7 +145,12 @@ struct ClientModel: Decodable {
     var etaCalibration: EtaCalibration? = nil
     var holdSurvival: HoldSurvival? = nil
     var latenessCarry: LatenessCarry? = nil
-    enum CodingKeys: String, CodingKey { case version, generatedAt = "generated_at", etaCalibration = "eta_calibration", holdSurvival = "hold_survival", latenessCarry = "lateness_carry" }
+    var segmentExcess: SegmentExcess? = nil
+    var blendRho: BlendRho? = nil
+    enum CodingKeys: String, CodingKey {
+        case version, generatedAt = "generated_at", etaCalibration = "eta_calibration", holdSurvival = "hold_survival"
+        case latenessCarry = "lateness_carry", segmentExcess = "segment_excess", blendRho = "blend_rho"
+    }
     init() {}
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -117,6 +159,8 @@ struct ClientModel: Decodable {
         etaCalibration = try c.decodeIfPresent(EtaCalibration.self, forKey: .etaCalibration)
         holdSurvival = try c.decodeIfPresent(HoldSurvival.self, forKey: .holdSurvival)
         latenessCarry = try c.decodeIfPresent(LatenessCarry.self, forKey: .latenessCarry)
+        segmentExcess = try c.decodeIfPresent(SegmentExcess.self, forKey: .segmentExcess)
+        blendRho = try c.decodeIfPresent(BlendRho.self, forKey: .blendRho)
     }
 
     var summary: String {
@@ -141,14 +185,18 @@ struct PredictorPosition: Decodable {
     var sinceSec: Double = 0
     var holding: Bool = false
     var stalled: Bool = false
-    enum CodingKeys: String, CodingKey { case status, sinceSec = "since_sec", holding, stalled }
-    init(status: String?, sinceSec: Double, holding: Bool, stalled: Bool) { self.status = status; self.sinceSec = sinceSec; self.holding = holding; self.stalled = stalled }
+    var expectedRunSec: Double? = nil
+    enum CodingKeys: String, CodingKey { case status, sinceSec = "since_sec", holding, stalled, expectedRunSec = "expected_run_sec" }
+    init(status: String?, sinceSec: Double, holding: Bool, stalled: Bool, expectedRunSec: Double? = nil) {
+        self.status = status; self.sinceSec = sinceSec; self.holding = holding; self.stalled = stalled; self.expectedRunSec = expectedRunSec
+    }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         status = try c.decodeIfPresent(String.self, forKey: .status)
         sinceSec = try c.decodeIfPresent(Double.self, forKey: .sinceSec) ?? 0
         holding = try c.decodeIfPresent(Bool.self, forKey: .holding) ?? false
         stalled = try c.decodeIfPresent(Bool.self, forKey: .stalled) ?? false
+        expectedRunSec = try c.decodeIfPresent(Double.self, forKey: .expectedRunSec)
     }
 }
 
@@ -186,14 +234,18 @@ struct PredictorTrain: Decodable {
 struct PredictorLine: Decodable {
     var stops: [String]
     var runSec: [Double?]
-    enum CodingKeys: String, CodingKey { case stops, runSec = "run_sec" }
-    init(stops: [String], runSec: [Double?]) { self.stops = stops; self.runSec = runSec }
+    var runSecByBand: [String: [Double?]]? = nil
+    enum CodingKeys: String, CodingKey { case stops, runSec = "run_sec", runSecByBand = "run_sec_by_band" }
+    init(stops: [String], runSec: [Double?], runSecByBand: [String: [Double?]]? = nil) {
+        self.stops = stops; self.runSec = runSec; self.runSecByBand = runSecByBand
+    }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         stops = try c.decodeIfPresent([String].self, forKey: .stops) ?? []
         runSec = try c.decodeIfPresent([Double?].self, forKey: .runSec) ?? []
+        runSecByBand = try c.decodeIfPresent([String: [Double?]].self, forKey: .runSecByBand)
     }
-    init(_ line: LineTopology) { stops = line.stops; runSec = line.runSec.map { $0.map(Double.init) } }
+    init(_ line: LineTopology) { stops = line.stops; runSec = line.runSec.map { $0.map(Double.init) }; runSecByBand = nil }
 }
 
 // MARK: - output
@@ -247,6 +299,7 @@ enum Predictor {
     static let scenarios = ["baseline", "hold_persists", "clears_now"]
     static let minStopGapSec = 30.0
     static let minHeadwaySec = 90.0
+    static let defaultBlendRho = 0.85
     static let priorHold = RemainingHold(expected: 300, p50: 180, p90: 720, clears2min: 0.35)
 
     static func priorSpread(_ h: Double) -> (Double, Double) { (-45.0 - 0.05 * h, 60.0 + 0.15 * h) }
@@ -306,7 +359,7 @@ enum Predictor {
     }
 
     /// Lateness-carry coefficients for k stops ahead: route × band, else route, else band, else all routes.
-    static func carryAt(_ model: ClientModel?, route: String, k: Int, band: String? = nil) -> (slope: Double, intercept: Double, residStd: Double)? {
+    static func carryAt(_ model: ClientModel?, route: String, k: Int, band: String? = nil) -> (slope: Double, intercept: Double, residStd: Double, p10Off: Double, p90Off: Double)? {
         let lc = model?.latenessCarry
         var table: CarryTable? = nil
         if let b = band { table = lc?.byRouteBand[route]?[b] }
@@ -314,7 +367,25 @@ enum Predictor {
         if table == nil, let b = band { table = lc?.byBand[b] }
         if table == nil { table = lc?.all }
         guard let t = table, k >= 1, k <= t.slope.count, k <= t.intercept.count, k <= t.residStd.count else { return nil }
-        return (t.slope[k - 1], t.intercept[k - 1], t.residStd[k - 1])
+        let rstd = t.residStd[k - 1]
+        let p10 = (t.p10Off != nil && k <= t.p10Off!.count) ? t.p10Off![k - 1] : -1.28 * rstd
+        let p90 = (t.p90Off != nil && k <= t.p90Off!.count) ? t.p90Off![k - 1] : 1.28 * rstd
+        return (t.slope[k - 1], t.intercept[k - 1], rstd, p10, p90)
+    }
+
+    /// Centered k=1 segment excess offset (seconds) for ``fromStop -> toStop`` on ``route`` in ``band``, or 0.
+    static func segmentExcessAt(_ model: ClientModel?, route: String, from: String, to: String, band: String? = nil) -> Double {
+        guard let seg = model?.segmentExcess else { return 0 }
+        let sk = "\(from)>\(to)"
+        if let b = band, let v = seg.byRouteBand[route]?[b]?[sk] { return v }
+        if let v = seg.byRoute[route]?[sk] { return v }
+        return 0
+    }
+
+    /// Empirical error correlation rho between feed and state estimates at horizon k (default 0.85).
+    static func blendRhoAt(_ model: ClientModel?, k: Int) -> Double {
+        let raw = model?.blendRho?.at(k) ?? defaultBlendRho
+        return min(max(raw, 0.0), 0.99)
     }
 
     static func remainingHold(_ sv: HoldSurvival?, elapsed: Double) -> RemainingHold {
@@ -347,10 +418,25 @@ enum Predictor {
         let eff = train.effectiveLatenessSec ?? lat
         var optimistic = 0.0
         if let e = eff, let l = lat, !timetable { optimistic = max(0, e - l) }
+        let band = bandAt(now)
+        let run = (line.runSecByBand?[band].flatMap { $0.isEmpty ? nil : $0 }) ?? line.runSec
+        let stops = line.stops
         let held = (train.position?.holding == true || train.position?.stalled == true) && !timetable
         var extra = 0.0
         if held {
-            let rem = remainingHold(model?.holdSurvival, elapsed: train.position?.sinceSec ?? 0)
+            var elapsed = max(0.0, train.position?.sinceSec ?? 0)
+            if train.position?.stalled == true && train.position?.holding != true {
+                let expRun: Double
+                if let er = train.position?.expectedRunSec {
+                    expRun = er
+                } else if nextIdx > 0, nextIdx - 1 < run.count, let r = run[nextIdx - 1] {
+                    expRun = r
+                } else {
+                    expRun = 0
+                }
+                elapsed = max(0.0, elapsed - expRun)
+            }
+            let rem = remainingHold(model?.holdSurvival, elapsed: elapsed)
             switch scenario {
             case "hold_persists": extra = rem.p90
             case "clears_now": extra = 0
@@ -358,14 +444,18 @@ enum Predictor {
             }
         }
         out.holdExtraSec = extra
-        let run = line.runSec
-        let band = bandAt(now)
         var prevT: Double? = nil
+        var prevLo: Double? = nil
+        var prevHi: Double? = nil
         for (idx, feed) in pts {
             let h = feed - now
             let cal = calibrationAt(model, route: train.route, horizon: h, timetable: timetable)
             let etaF = feed + cal.bias + optimistic
-            let varF = max(pow((cal.p90 - cal.p10) / 2.56, 2), 1.0)
+            let loOffF = cal.p10 - cal.bias
+            let hiOffF = cal.p90 - cal.bias
+            let widthF = max(hiOffF - loOffF, 1.0)
+            let sdF = max(widthF / 2.56, 1.0)
+            let varF = sdF * sdF
             var eta = etaF, lo = feed + cal.p10 + optimistic, hi = feed + cal.p90 + optimistic, source = "feed"
             let k = idx - nextIdx
             if let schedNext = train.schedTs, let e = eff, k >= 1, !timetable {
@@ -376,14 +466,27 @@ enum Predictor {
                     s += 1
                 }
                 if ok, let carry = carryAt(model, route: train.route, k: k, band: band) {
+                    var segSum = 0.0
+                    var ss = nextIdx
+                    while ss < idx {
+                        if ss + 1 < stops.count { segSum += segmentExcessAt(model, route: train.route, from: stops[ss], to: stops[ss + 1], band: band) }
+                        ss += 1
+                    }
                     let schedD = schedNext + runSum
-                    let etaS = schedD + carry.intercept + carry.slope * e
-                    let varS = max(carry.residStd * carry.residStd, 1.0)
+                    let etaS = schedD + carry.intercept + carry.slope * e + segSum
+                    let sdS = max(carry.residStd, 1.0)
+                    let varS = sdS * sdS
                     let w = varF / (varF + varS)
                     eta = w * etaS + (1 - w) * etaF
-                    let sd = (1.0 / (1.0 / varF + 1.0 / varS)).squareRoot()
-                    lo = eta - 1.28 * sd
-                    hi = eta + 1.28 * sd
+                    let rho = blendRhoAt(model, k: k)
+                    let varB = w * w * varS + (1 - w) * (1 - w) * varF + 2.0 * w * (1 - w) * rho * sdS * sdF
+                    let sdB = max(varB, 1.0).squareRoot()
+                    let widthB = 2.56 * sdB
+                    let loShareF = max(0.0, -loOffF) / max(hiOffF - loOffF, 1e-6)
+                    let loShareS = max(0.0, -carry.p10Off) / max(carry.p90Off - carry.p10Off, 1e-6)
+                    let loShare = min(max(w * loShareS + (1 - w) * loShareF, 0.05), 0.95)
+                    lo = eta - loShare * widthB
+                    hi = eta + (1 - loShare) * widthB
                     source = "blend"
                 }
             }
@@ -391,8 +494,12 @@ enum Predictor {
             var t = max(eta, now)
             if let p = prevT, t < p + minStopGapSec { t = p + minStopGapSec }
             let shift = t - eta
-            out.points.append(PredictedPoint(idx: idx, feedTs: feed, etaTs: t, loTs: lo + shift, hiTs: hi + shift, source: source))
-            prevT = t
+            var loT = max(now, min(t, lo + shift))
+            var hiT = max(t, hi + shift)
+            if let pl = prevLo { loT = max(loT, min(t, pl)) }
+            if let ph = prevHi { hiT = max(hiT, ph) }
+            out.points.append(PredictedPoint(idx: idx, feedTs: feed, etaTs: t, loTs: loT, hiTs: hiT, source: source))
+            prevT = t; prevLo = loT; prevHi = hiT
         }
         return out
     }
@@ -453,7 +560,7 @@ enum Predictor {
         board.trains.map { t in
             PredictorTrain(tripId: t.tripId, route: t.route, nextIdx: t.nextIdx, points: t.points.map { [Double($0.idx), $0.ts] },
                            latenessSec: t.latenessSec, effectiveLatenessSec: t.effectiveLatenessSec, schedTs: t.schedTs,
-                           position: t.position.map { PredictorPosition(status: $0.status, sinceSec: $0.sinceSec, holding: $0.holding, stalled: $0.stalled) },
+                           position: t.position.map { PredictorPosition(status: $0.status, sinceSec: $0.sinceSec, holding: $0.holding, stalled: $0.stalled, expectedRunSec: $0.expectedRunSec) },
                            timetable: t.isTimetable)
         }
     }

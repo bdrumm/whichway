@@ -96,3 +96,59 @@ def test_event_features_and_holidays():
     ev = events_src.normalize_nyc_events(pd.DataFrame([{"event_name": "Marathon", "start_date_time": "2026-11-01T08:00:00",
                                                         "end_date_time": "2026-11-01T16:00:00", "event_type": "Race", "event_borough": "Manhattan"}]))
     assert ev.iloc[0]["weight"] == 0.8 and ev.iloc[0]["kind"] == "race"
+
+
+def test_standardized_ridge_multi_route_dep0_sync_and_leave_by_departure_hour(static):
+    import numpy as np
+    from mta_delay_insights.realtime.journey import FEATURES, LegModel, LegSpec, JourneyModel, JourneySpec, fit_leg, leave_by
+    from mta_delay_insights.realtime.status import LiveTrain
+    from mta_delay_insights.sources.gtfs_static import NY_TZ
+    from datetime import datetime
+
+    # 1) Standardized Ridge recovers a rare binary alert effect (2% prevalence) without 100x over-shrinkage
+    rng = np.random.default_rng(11)
+    n = 500
+    lat = rng.normal(0, 6.0, size=n)
+    alert = np.zeros(n); alert[:10] = 1.0
+    excess = 5.0 * lat + 240.0 * alert + rng.normal(0, 15.0, size=n)
+    tr = pd.DataFrame({
+        "route_id": "6", "hour": 8, "dow": 1, "excess_sec": excess,
+        "lateness_at_from_min": lat, "alert_active": alert,
+        **{f: 0.0 for f in FEATURES if f not in ("lateness_at_from_min", "alert_active")},
+    })
+    leg = LegSpec("635N", "631N", ["4", "6"], "14 St", "GC")
+    lm = fit_leg(tr, leg, static, Store(":memory:"), service_midnight(START).timestamp() + 8 * 3600)
+    # Unstandardized ridge (lambda=25) would shrink 240s down to ~240 * 10/(10+25) = 68s; standardized recovers ~220s!
+    assert lm.coef["alert_active"] > 180.0
+    assert 3.5 < lm.coef["lateness_at_from_min"] < 6.5
+
+    # 2) Multi-route leg combines waits across all routes & leave_by evaluates at departure hour (9 AM peak, not 10 AM off-peak)
+    lm_multi = LegModel("635N", "631N", ["4", "6"], n=200, coef={"peak": 300.0}, intercept=0.0,
+                        resid_q={"4": {"all": {"p10": -30.0, "p50": 0.0, "p90": 60.0, "n": 100}},
+                                 "6": {"all": {"p10": -30.0, "p50": 0.0, "p90": 60.0, "n": 100}}},
+                        sched_ride={"4": {"9": 1200.0, "10": 1200.0}, "6": {"9": 1200.0, "10": 1200.0}},
+                        wait={"4": {"9": {"expected": 200.0, "p90": 400.0, "n": 50}, "10": {"expected": 300.0, "p90": 600.0, "n": 50}},
+                              "6": {"9": {"expected": 200.0, "p90": 400.0, "n": 50}, "10": {"expected": 300.0, "p90": 600.0, "n": 50}}})
+    spec_m = JourneySpec("m", "Multi", [leg])
+    jm = JourneyModel("m", [lm_multi], n_samples=200)
+    # Arrive by 10:05 AM on a Monday -> must depart ~9:30 AM (hour 9 = AM peak!), NOT hour 10
+    arr_by = datetime(2026, 9, 14, 10, 5, tzinfo=NY_TZ).timestamp()
+    lb = leave_by(spec_m, jm, arr_by, arr_by - 7200)
+    assert lb["legs"][0]["depart_hour"] == 9
+    # Combined expected wait of two 200s routes is 100s (< 200s single route)
+    assert lb["legs"][0]["wait_sec"] == 100.0
+    assert lb["legs"][0]["ride_sec"] > 1400.0   # includes the +300s peak excess evaluated at hour 9
+
+    # 3) dep0 sync when learned updates leg 0 departure time
+    now = service_midnight(START).timestamp() + 8 * 3600
+    t = LiveTrain(trip_id="t1", route_id="6", direction="N", start_date=START.strftime("%Y%m%d"), feed="1234567S",
+                  stops=[("636N", now + 30), ("635N", now + 180), ("631N", now + 780)], next_stop_id="636N", next_eta_ts=now + 30, started=True)
+    class _FakeLearned:
+        def predict(self, train, stop_id, feed_spread=240.0):
+            if stop_id == "635N":
+                return {"eta_ts": now + 260.0, "lo_ts": now + 220.0, "hi_ts": now + 320.0}
+            return {"eta_ts": now + 900.0, "lo_ts": now + 820.0, "hi_ts": now + 1020.0}
+    plan = plan_journey(spec_m, jm, [t], static, now, learned=_FakeLearned())
+    best = plan["best"]
+    assert best["depart_ts"] == best["legs"][0]["board_ts"] == now + 260.0
+    assert best["wait_sec"] == best["legs"][0]["wait_sec"] == 260.0

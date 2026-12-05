@@ -76,3 +76,15 @@ def test_service_gaps_follow_the_timetable_at_the_stop(tmp_path):
     assert out["midday"] == 0
     assert out["atOrigin"] == 0
     assert out["sg"]["longest"] == 600 and out["sg"]["hw"] == pytest.approx(600, rel=0.1)
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_atlas_app_js_wires_predict_board_and_null_guards():
+    app_src = (ROOT / "site/map/app.js").read_text()
+    # Syntax-check app.js as an ES module with node --check
+    r = subprocess.run(["node", "--check", str(ROOT / "site/map/app.js")], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    # predictBoard wired into stationBoard, lineDetail stringline, and renderRoute
+    assert "predictBoard" in app_src and "function predictedBoard(" in app_src
+    assert "headway_cv_peak != null" in app_src and "headway_cv_offpeak != null" in app_src
+    assert "lm.mae_feed != null" in app_src and "lm.mae_model != null" in app_src
