@@ -17,6 +17,7 @@ MAE & coverage + day-clustered block bootstrap 95% CI vs schedule, and exports
 from __future__ import annotations
 
 import argparse
+import gc
 import json
 import logging
 import sys
@@ -33,9 +34,11 @@ from mta_delay_insights.models.arrival import (
     fit_carry_baseline,
 )
 from mta_delay_insights.models.context import gtfs_daytype_lookup
+from mta_delay_insights.models.features import KEY_COLUMNS, PROFILE_FEATURES
 from mta_delay_insights.models.physics import PHYSICS_FEATURES, discover_merge_junctions
 from mta_delay_insights.models.track_graph import (
     DEFAULT_MAX_K,
+    TRACK_GRAPH_INPUT_FEATURES,
     TrackGraphConfig,
     TrackGraphModel,
     load_fp16_bundle,
@@ -288,8 +291,31 @@ def main(argv=None) -> int:
     gap_sec = max(0.0, float(args.gap_hours) * 3600.0)
 
     if feat_dir is not None and feat_dir.exists() and list(feat_dir.glob("day=*/rows.parquet")):
-        rows = load_feature_partitions(feat_dir, start=first, end=last)
-        log.info("loaded %d feature rows from %s (%s..%s)", len(rows), feat_dir, first, last)
+        import pyarrow.parquet as pq
+        want_cols = set(KEY_COLUMNS) | set(TRACK_GRAPH_INPUT_FEATURES) | set(PROFILE_FEATURES) | {
+            "hour", "daytype", "delta_sec", "sched_d", "t_d", "feed_excess",
+        }
+        val_or_test = val_from or test_from
+        frames = []
+        for p in sorted(feat_dir.glob("day=*/rows.parquet")):
+            try:
+                d_part = date.fromisoformat(p.parent.name[4:])
+            except ValueError:
+                continue
+            if d_part < first or d_part > last:
+                continue
+            avail = set(pq.read_schema(p).names)
+            cols = [c for c in sorted(want_cols) if c in avail]
+            df_d = pd.read_parquet(p, columns=cols)
+            if args.sample < 1.0 and d_part < val_or_test and len(df_d) and "trip_key" in df_d.columns:
+                h = pd.util.hash_pandas_object(df_d["trip_key"], index=False).values % 10_000
+                df_d = df_d[h < max(1, int(args.sample * 10_000))]
+            if len(df_d):
+                frames.append(df_d)
+        rows = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
+        del frames
+        gc.collect()
+        log.info("loaded %d feature rows from %s (%s..%s, train_sample=%.2f)", len(rows), feat_dir, first, last, args.sample)
     else:
         gtfs_cache_dir = Path(args.gtfs_cache) if args.gtfs_cache and Path(args.gtfs_cache).exists() else None
         static_provider = (
