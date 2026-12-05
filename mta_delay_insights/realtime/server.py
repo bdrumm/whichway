@@ -45,6 +45,11 @@ class LiveState:
         self._hold_model_at: float | None = None
         self.weather_hourly = None               # recent + next-day hourly weather for the learned model's features
         self._weather_at: float | None = None
+        self.events_df = None                    # events / news context for live learned features
+        self.nws_df = None                       # NWS alerts context for live learned features
+        self.climatology: dict | None = None     # alert-archive climatology grid for live learned features
+        self.client_model: dict | None = None    # client calibration table for calibrated feed blending
+        self._context_at: float | None = None
         self._goodservice_at: float | None = None  # community status (goodservice.io) sampled into the store every 5 min
         self._learned_fit_at: float | None = None
         self.last_live: dict = {}
@@ -93,11 +98,86 @@ class LiveState:
         log.info("client schedule exported for %s", sd)
         return True
 
+    def _resolve_learned_path(self) -> Path | None:
+        """Pick the newest arrival model artifact, preferring ``data/models_lake/arrival.joblib`` when newer than
+        ``data/arrival.joblib``."""
+        cands: list[Path] = []
+        if self.learned_path is not None:
+            cands.append(self.learned_path)
+            if self.learned_path.name == "arrival.joblib" and self.learned_path.parent.name == "data":
+                cands.append(self.learned_path.parent / "models_lake" / "arrival.joblib")
+        else:
+            cands.extend([Path("data/models_lake/arrival.joblib"), Path("data/arrival.joblib")])
+        existing = [p for p in cands if p.exists()]
+        if not existing:
+            return self.learned_path
+        return max(existing, key=lambda p: p.stat().st_mtime)
+
+    def _refresh_context(self, now: float) -> None:
+        """Load events, NWS alerts, alert-archive climatology and client calibration tables for live serving."""
+        if self._context_at is not None and now - self._context_at < 3 * 3600:
+            return
+        self._context_at = now
+        import pandas as pd
+        roots = [Path("data/lake"), Path("data-branch")]
+        if self.store is not None and getattr(self.store, "path", None) and str(self.store.path) != ":memory:":
+            base = Path(self.store.path).parent
+            roots = [base / "lake", base] + roots
+
+        def _load_ctx_csv(name: str):
+            if self.store is not None:
+                try:
+                    df = self.store.get_frame(name)
+                    if df is not None and len(df):
+                        return df
+                except Exception:
+                    pass
+            for root in roots:
+                f = root / "context" / f"{name}.csv.gz"
+                if f.exists():
+                    try:
+                        return pd.read_csv(f)
+                    except Exception:
+                        continue
+            return None
+
+        ev = _load_ctx_csv("events")
+        if ev is not None and len(ev) and "routes" in ev.columns:
+            ev = ev.copy()
+            ev["routes"] = ev["routes"].map(lambda v: json.loads(v) if isinstance(v, str) and v.startswith("[") else (v if isinstance(v, list) else []))
+            self.events_df = ev
+        nws = _load_ctx_csv("nws_alerts")
+        if nws is not None and len(nws):
+            self.nws_df = nws
+        if self.climatology is None:
+            arch = _load_ctx_csv("alerts_archive")
+            if arch is not None and len(arch):
+                try:
+                    from ..sources import alerts_archive as aa
+                    self.climatology = aa.climatology(aa.events(arch))
+                except Exception as exc:
+                    log.warning("climatology load failed: %s", exc)
+        # Optional client_model.json for calibrated feed bias in LearnedContext blending
+        cm_cands = [Path("data/bundle/client_model.json")]
+        if self.site_dir is not None:
+            cm_cands.insert(0, self.site_dir / "data" / "client_model.json")
+        for cp in cm_cands:
+            if cp.exists():
+                try:
+                    self.client_model = json.loads(cp.read_text())
+                    break
+                except Exception:
+                    continue
+
     def refit(self, now: float) -> None:
         try:
             self.refresh_client_schedule(now)
         except Exception as exc:
             log.warning("client schedule export failed: %s", exc)
+        try:
+            self._refresh_context(now)
+        except Exception as exc:
+            log.warning("context refresh failed: %s", exc)
         if self.store is None:
             return
         for t in self.targets:
@@ -133,18 +213,20 @@ class LiveState:
         # weather, alerts and day patterns) is loaded and kept; without one, refit from the store every 6 hours
         try:
             from ..models import ArrivalModel, build_training_rows, train_arrival_model
-            if self.learned_path and self.learned_path.exists():
-                mtime = self.learned_path.stat().st_mtime
-                if self.learned is None or getattr(self, "_learned_mtime", None) != mtime:
-                    self.learned = ArrivalModel.load(self.learned_path)
-                    self._learned_mtime = mtime
-                    log.info("learned model loaded: %s", {k: self.learned.card.get(k) for k in ("n_train", "n_test", "trained_at")})
+            lp = self._resolve_learned_path()
+            if lp and lp.exists():
+                key_sig = (str(lp), lp.stat().st_mtime)
+                if self.learned is None or getattr(self, "_learned_sig", None) != key_sig:
+                    self.learned = ArrivalModel.load(lp)
+                    self._learned_sig = key_sig
+                    log.info("learned model loaded from %s: %s", lp, {k: self.learned.card.get(k) for k in ("n_train", "n_test", "trained_at")})
             elif self.store is not None and (self._learned_fit_at is None or now - self._learned_fit_at > 6 * 3600):
                 self._learned_fit_at = now
                 arr = self.store.arrivals(None, now - 21 * 86400, now)
                 if len(arr) >= 20000:
-                    rows = build_training_rows(arr, self.static, self.store.alerts(), self.store.get_frame("weather_daily"), None,
-                                               self.store.eta_samples(None, now - 21 * 86400, now), weather_hourly=self.weather_hourly)
+                    rows = build_training_rows(arr, self.static, self.store.alerts(), self.store.get_frame("weather_daily"),
+                                               self.events_df, self.store.eta_samples(None, now - 21 * 86400, now),
+                                               nws_df=self.nws_df, climatology=self.climatology, weather_hourly=self.weather_hourly)
                     m = train_arrival_model(rows)
                     if m.ready:
                         self.learned = m
@@ -230,7 +312,9 @@ class LiveState:
         t_build = time.time()
         live = build_live(feed_bytes, self.alerts_df, self.static, self.targets, self.models, now, source="local-realtime",
                           journeys=self.journeys, journey_models=self.journey_models, learned=self.learned, store=self.store, hold_model=self.hold_model,
-                          weather_daily=self.store.get_frame("weather_daily") if self.store is not None else None, weather_hourly=self.weather_hourly)
+                          weather_daily=self.store.get_frame("weather_daily") if self.store is not None else None,
+                          events_df=self.events_df, nws_df=self.nws_df, climatology=self.climatology,
+                          weather_hourly=self.weather_hourly, client_model=self.client_model)
         build_sec = time.time() - t_build
         if build_sec > 10:
             n_learned = sum(1 for st in live.get("stations") or [] for a in st.get("arrivals") or [] if a.get("model_source") == "learned")
