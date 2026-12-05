@@ -34,6 +34,7 @@ from mta_delay_insights.analysis.dwell import dwell_profile
 from mta_delay_insights.analysis.engine import AnalysisRequest, analyze_station
 from mta_delay_insights.analysis.holds import hold_summary
 from mta_delay_insights.analysis.metrics import merge_intervals
+from mta_delay_insights.analysis.significance import benjamini_hochberg, severity_label
 from mta_delay_insights.collect.dwells import HOLD_SEC
 from mta_delay_insights.realtime.propagation import fit_model
 from mta_delay_insights.sources.alerts import alert_kind
@@ -384,9 +385,16 @@ def analyze_platform(job: dict) -> dict:
                   "bootstrap_iterations": _W["bootstrap"], "route_share_of_entries": job["share"],
                   "dwell": job.get("dwell"), "holds": job.get("holds"), "model": model_info})
         (out / "reports" / f"{sid}.json").write_text(json.dumps(d, default=str))
+        # Simes omnibus p-value across the platform's comparisons (exact min of within-platform BH q-values)
+        # so catalog() can apply Benjamini-Hochberg FDR across all ~950 platforms simultaneously.
+        comp_qs = [c.q_value for c in report.comparisons if c.q_value is not None and pd.notna(c.q_value)]
+        comp_ps = [c.p_value for c in report.comparisons if c.p_value is not None and pd.notna(c.p_value)]
+        platform_p = float(min(comp_qs)) if comp_qs else (float(min(comp_ps)) if comp_ps else None)
+        has_worse = any(c.direction == "worse" for c in report.comparisons)
         entry.update({"severity": {"score": d["severity"]["score"], "label": d["severity"]["label"]}, "verdict": d["verdict"],
                       "focus_hours": d["focus_hours"], "arrival_count": int(len(arr)), "coverage_windows": cov,
-                      "impact": d["impact"], "model": model_info})
+                      "impact": d["impact"], "model": model_info,
+                      "min_p_value": platform_p, "has_worse": bool(has_worse)})
     except Exception as exc:
         status = "insufficient_data" if isinstance(exc, ValueError) else "error"
         msg = str(exc) if isinstance(exc, ValueError) else f"{exc.__class__.__name__}: {exc} | {traceback.format_exc().strip().splitlines()[-2][:160]}"
@@ -466,10 +474,57 @@ def featured_platforms(static: StaticGTFS, targets: dict | None) -> dict[str, st
     return out
 
 
+def apply_catalog_fdr(stations: list[dict], alpha: float = 0.05) -> dict:
+    """Apply Benjamini-Hochberg FDR across all reported platforms in ``stations`` in place.
+
+    Prevents thousands of expected nightly false positives across the ~950-platform catalog.
+    Returns catalog-level FDR summary metadata.
+    """
+    tested_idx: list[int] = []
+    p_vals: list[float] = []
+    for i, st in enumerate(stations):
+        if st.get("status") != "ok":
+            st["q_value"] = None
+            st["fdr_significant"] = None
+            continue
+        p = st.get("min_p_value")
+        if p is not None and pd.notna(p):
+            tested_idx.append(i)
+            p_vals.append(float(p))
+        else:
+            st["q_value"] = None
+            st["fdr_significant"] = None
+    if not tested_idx:
+        return {"method": "benjamini_hochberg", "alpha": float(alpha), "n_tested": 0, "n_significant": 0}
+    q_vals = benjamini_hochberg(p_vals)
+    n_sig = 0
+    for idx, q in zip(tested_idx, q_vals):
+        st = stations[idx]
+        q_clean = float(q) if pd.notna(q) else None
+        has_worse = st.get("has_worse")
+        fdr_sig = bool(q_clean is not None and q_clean < alpha and (has_worse is not False))
+        st["q_value"] = q_clean
+        st["fdr_significant"] = fdr_sig
+        if fdr_sig:
+            n_sig += 1
+        sev = st.get("severity")
+        if isinstance(sev, dict):
+            sev = dict(sev)
+            sev["q_value"] = q_clean
+            sev["fdr_significant"] = fdr_sig
+            if not fdr_sig and (sev.get("score") or 0) > 0:
+                sev.setdefault("raw_score", sev["score"])
+                sev["score"] = 0.0
+                sev["label"] = severity_label(0.0)
+            st["severity"] = sev
+    return {"method": "benjamini_hochberg", "alpha": float(alpha), "n_tested": len(tested_idx), "n_significant": n_sig}
+
+
 def catalog(summaries: list[dict], static: StaticGTFS, targets: dict | None = None, now: datetime | None = None,
-            service_date: date | None = None, existing: dict | None = None) -> dict:
+            service_date: date | None = None, existing: dict | None = None, fdr_alpha: float = 0.05) -> dict:
     """``stations.json``: every platform of the schedule with its routes, complex, featured id and the latest
-    summary's status, severity and verdict (``missing`` when no shard reported it).
+    summary's status, severity and verdict (``missing`` when no shard reported it), with catalog-wide
+    Benjamini-Hochberg FDR applied across all reported platforms.
 
     When ``existing`` is provided (the previously published ``stations.json``), shards not present in
     ``summaries`` keep their prior entries and shard metadata instead of being overwritten as ``missing``
@@ -492,7 +547,15 @@ def catalog(summaries: list[dict], static: StaticGTFS, targets: dict | None = No
                 continue
             sid = p.get("stop_id") or p.get("id")
             if sid and p.get("shard") not in updated_shards:
-                by_id[sid] = dict(p)
+                rec = dict(p)
+                # Restore raw_score before re-applying catalog-wide FDR across merged shards
+                sev = rec.get("severity")
+                if isinstance(sev, dict) and "raw_score" in sev:
+                    sev = dict(sev)
+                    sev["score"] = sev["raw_score"]
+                    sev["label"] = severity_label(sev["score"])
+                    rec["severity"] = sev
+                by_id[sid] = rec
     for s in summaries:
         shards[s["shard"]] = {k: s.get(k) for k in ("generated_at", "n_platforms", "n_ok", "seconds", "seconds_per_platform")}
         for p in s.get("platforms", []):
@@ -508,9 +571,11 @@ def catalog(summaries: list[dict], static: StaticGTFS, targets: dict | None = No
         stations.append({"stop_id": sid, "name": static.stop_name(parent), "parent": parent, "direction": sid[-1], "routes": routes,
                          "primary": routes[0], "shard": shard, "complex": e.get("complex"), "featured": featured.get(sid),
                          "status": e.get("status", "missing"), "severity": e.get("severity"), "verdict": e.get("verdict"),
-                         "focus_hours": e.get("focus_hours"), "arrival_count": e.get("arrival_count"), "generated_at": e.get("generated_at")})
+                         "focus_hours": e.get("focus_hours"), "arrival_count": e.get("arrival_count"), "generated_at": e.get("generated_at"),
+                         "min_p_value": e.get("min_p_value"), "has_worse": e.get("has_worse")})
+    fdr_meta = apply_catalog_fdr(stations, alpha=fdr_alpha)
     return {"generated_at": now.isoformat(), "n": len(stations), "n_reported": sum(1 for s in stations if s["status"] == "ok"),
-            "shards": shards, "stations": stations}
+            "fdr": fdr_meta, "shards": shards, "stations": stations}
 
 
 # ---- CLI ---------------------------------------------------------------------------- #

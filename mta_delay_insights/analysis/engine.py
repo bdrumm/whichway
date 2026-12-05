@@ -95,39 +95,106 @@ def resolve_target(static: StaticGTFS, req: AnalysisRequest) -> dict:
             "candidates": st["stop_id"].tolist()}
 
 
+def _scheduled_counts_by_route(static: StaticGTFS, stop_id: str, routes: list[str], dates: list[date]) -> pd.DataFrame:
+    """Scheduled arrivals per (service_date, hour, route_id) for Simpson's-paradox-free weighting."""
+    rows = []
+    for d in dates:
+        ev = static.scheduled_stop_events(stop_id, d, routes)
+        if ev.empty:
+            continue
+        ev = ev.copy()
+        ev["hour"] = ((ev["arrival_sec"] // 3600) % 24).astype(int)
+        ev["route_id"] = ev["route_id"].astype(str)
+        agg = ev.groupby(["hour", "route_id"], sort=False).size().reset_index(name="n_sched")
+        agg["service_date"] = d
+        rows.append(agg)
+    if not rows:
+        return pd.DataFrame(columns=["service_date", "hour", "route_id", "n_sched"])
+    return pd.concat(rows, ignore_index=True)
+
+
 def _compare_sets(fw: pd.DataFrame, fb: pd.DataFrame, prof_w: pd.DataFrame, prof_b: pd.DataFrame,
                   d: config.AnalysisDefaults) -> list[sg.Comparison]:
     if fb.empty or fw.empty:
         return []
-    comps = [sg.compare_metric("lateness_sec", fw["lateness_sec"].values, fb["lateness_sec"].values, True, d),
-             sg.compare_metric("headway_sec", fw["headway_sec"].values, fb["headway_sec"].values, True, d)]
+    fw_blk = fw["service_date"].values if "service_date" in fw.columns else None
+    fb_blk = fb["service_date"].values if "service_date" in fb.columns else None
+    pw_blk = prof_w["service_date"].values if "service_date" in prof_w.columns else None
+    pb_blk = prof_b["service_date"].values if "service_date" in prof_b.columns else None
+    comps = [
+        sg.compare_metric("lateness_sec", fw["lateness_sec"].values, fb["lateness_sec"].values, True, d,
+                          blocks_window=fw_blk, blocks_baseline=fb_blk),
+        sg.compare_metric("headway_sec", fw["headway_sec"].values, fb["headway_sec"].values, True, d,
+                          blocks_window=fw_blk, blocks_baseline=fb_blk),
+    ]
     for metric, worse in (("apt_sec", True), ("late_share", True), ("gap_share", True), ("bunching_share", True),
                           ("headway_cv", True), ("problem_share", True), ("service_delivered", False)):
-        comps.append(sg.compare_metric(metric, prof_w[metric].values, prof_b[metric].values, worse, d))
-    return comps
+        comps.append(sg.compare_metric(metric, prof_w[metric].values, prof_b[metric].values, worse, d,
+                                       blocks_window=pw_blk, blocks_baseline=pb_blk))
+    return sg.apply_fdr(comps, alpha=d.alpha)
 
 
 def detect_focus_hours(prof_w: pd.DataFrame, prof_b: pd.DataFrame, d: config.AnalysisDefaults) -> tuple[list[int], pd.DataFrame]:
-    """Per-hour window vs baseline tests. Returns (significantly worse hours, table)."""
-    rows = []
+    """Per-hour window vs baseline tests with day-clustered bootstrap and BH-FDR across all 24h x 5 tests.
+
+    Returns (FDR-significant worse hours, table).
+    """
     hours = sorted(set(prof_w["hour"]) & set(prof_b["hour"])) if not prof_b.empty else []
+    if not hours:
+        return [], pd.DataFrame()
+    me = sg.MIN_EFFECT_FOCUS
+    per_hour: list[tuple[int, pd.DataFrame, pd.DataFrame, tuple[sg.Comparison, ...]]] = []
+    all_comps: list[sg.Comparison] = []
     for h in hours:
         w, b = prof_w[prof_w["hour"] == h], prof_b[prof_b["hour"] == h]
-        me = sg.MIN_EFFECT_FOCUS
-        cp = sg.compare_metric("problem_share", w["problem_share"].values, b["problem_share"].values, True, d, me)
-        ca = sg.compare_metric("apt_sec", w["apt_sec"].values, b["apt_sec"].values, True, d, me)
-        cl = sg.compare_metric("late_share", w["late_share"].values, b["late_share"].values, True, d, me)
-        cm = sg.compare_metric("lateness_median_sec", w["lateness_median_sec"].values, b["lateness_median_sec"].values, True, d, me)
-        cn = sg.compare_metric("lateness_mean_sec", w["lateness_mean_sec"].values, b["lateness_mean_sec"].values, True, d, me)
-        worse = any(c.direction == "worse" for c in (cp, ca, cl, cm, cn))
-        better = any(c.direction == "better" for c in (cp, ca, cl, cm, cn)) and not worse
-        rows.append({"hour": int(h), "arrivals_window": int(w["n_actual"].sum()), "arrivals_baseline": int(b["n_actual"].sum()),
-                     "problem_rate_window": cp.window_value, "problem_rate_baseline": cp.baseline_value,
-                     "problem_rate_p": cp.p_value, "late_share_window": cl.window_value, "late_share_baseline": cl.baseline_value,
-                     "lateness_median_window_sec": cm.window_value, "lateness_median_baseline_sec": cm.baseline_value,
-                     "lateness_mean_window_sec": cn.window_value, "lateness_mean_baseline_sec": cn.baseline_value,
-                     "apt_window_sec": ca.window_value, "apt_baseline_sec": ca.baseline_value, "apt_p": ca.p_value,
-                     "verdict": "worse" if worse else ("better" if better else "flat")})
+        wb = w["service_date"].values if "service_date" in w.columns else None
+        bb = b["service_date"].values if "service_date" in b.columns else None
+        cp = sg.compare_metric("problem_share", w["problem_share"].values, b["problem_share"].values, True, d, me,
+                               blocks_window=wb, blocks_baseline=bb)
+        ca = sg.compare_metric("apt_sec", w["apt_sec"].values, b["apt_sec"].values, True, d, me,
+                               blocks_window=wb, blocks_baseline=bb)
+        cl = sg.compare_metric("late_share", w["late_share"].values, b["late_share"].values, True, d, me,
+                               blocks_window=wb, blocks_baseline=bb)
+        cm = sg.compare_metric("lateness_median_sec", w["lateness_median_sec"].values, b["lateness_median_sec"].values, True, d, me,
+                               blocks_window=wb, blocks_baseline=bb)
+        cn = sg.compare_metric("lateness_mean_sec", w["lateness_mean_sec"].values, b["lateness_mean_sec"].values, True, d, me,
+                               blocks_window=wb, blocks_baseline=bb)
+        tup = (cp, ca, cl, cm, cn)
+        per_hour.append((int(h), w, b, tup))
+        all_comps.extend(tup)
+
+    # Benjamini-Hochberg FDR across ALL (hour x metric) tests simultaneously
+    sg.apply_fdr(all_comps, alpha=d.alpha)
+
+    rows = []
+    for h, w, b, (cp, ca, cl, cm, cn) in per_hour:
+        comps_h = (cp, ca, cl, cm, cn)
+        worse = any(c.direction == "worse" for c in comps_h)
+        better = any(c.direction == "better" for c in comps_h) and not worse
+        q_vals = [c.q_value for c in comps_h if c.q_value is not None and np.isfinite(c.q_value)]
+        min_q = float(min(q_vals)) if q_vals else float("nan")
+        rows.append({
+            "hour": h,
+            "arrivals_window": int(w["n_actual"].sum()),
+            "arrivals_baseline": int(b["n_actual"].sum()),
+            "problem_rate_window": cp.window_value,
+            "problem_rate_baseline": cp.baseline_value,
+            "problem_rate_p": cp.p_value,
+            "problem_rate_q": cp.q_value if cp.q_value is not None else float("nan"),
+            "late_share_window": cl.window_value,
+            "late_share_baseline": cl.baseline_value,
+            "lateness_median_window_sec": cm.window_value,
+            "lateness_median_baseline_sec": cm.baseline_value,
+            "lateness_mean_window_sec": cn.window_value,
+            "lateness_mean_baseline_sec": cn.baseline_value,
+            "apt_window_sec": ca.window_value,
+            "apt_baseline_sec": ca.baseline_value,
+            "apt_p": ca.p_value,
+            "apt_q": ca.q_value if ca.q_value is not None else float("nan"),
+            "min_q_value": min_q,
+            "fdr_significant": bool(any(c.fdr_significant for c in comps_h)),
+            "verdict": "worse" if worse else ("better" if better else "flat"),
+        })
     tbl = pd.DataFrame(rows)
     focus = [int(r["hour"]) for r in rows if r["verdict"] == "worse"]
     return focus, tbl
@@ -153,6 +220,7 @@ def analyze_station(store: Store, static: StaticGTFS, req: AnalysisRequest,
     matched = match_arrivals(arrivals, static, d.schedule_match_tolerance_sec)
     dates = _dates_between(req.baseline_start, req.window_end)
     sched = scheduled_counts(static, stop_id, routes, dates)
+    sched_by_route = _scheduled_counts_by_route(static, stop_id, routes, dates)
     flagged = mt.flag_arrivals(matched, sched, d)
     if req.hours:
         flagged = flagged[flagged["hour"].isin(req.hours)]
@@ -160,9 +228,9 @@ def analyze_station(store: Store, static: StaticGTFS, req: AnalysisRequest,
     in_base = (flagged["arrival_ts"] >= req.baseline_start.timestamp()) & (flagged["arrival_ts"] < req.baseline_end.timestamp())
     fw_all, fb_all = flagged[in_window], flagged[in_base]
     intervals = coverage_intervals if coverage_intervals is not None else store.coverage_intervals()
-    prof_w_all = mt.apply_coverage(mt.hourly_profile(fw_all, sched, d), intervals)
-    prof_b_all = mt.apply_coverage(mt.hourly_profile(fb_all, sched, d), intervals)
-    prof_all = mt.apply_coverage(mt.hourly_profile(flagged, sched, d), intervals)
+    prof_w_all = mt.apply_coverage(mt.hourly_profile(fw_all, sched, d, route_sched=sched_by_route), intervals)
+    prof_b_all = mt.apply_coverage(mt.hourly_profile(fb_all, sched, d, route_sched=sched_by_route), intervals)
+    prof_all = mt.apply_coverage(mt.hourly_profile(flagged, sched, d, route_sched=sched_by_route), intervals)
 
     # ---- 3. focus hours ---------------------------------------------------- #
     hour_table = pd.DataFrame()
@@ -200,9 +268,15 @@ def analyze_station(store: Store, static: StaticGTFS, req: AnalysisRequest,
     terminals = {r: static.terminal_stop(r, target["direction"]) for r in routes}
     ctx_stops = sorted({s for v in ups_by_route.values() for s in v} | {t for t in terminals.values() if t})
     upstream_matched = pd.DataFrame()
+    baseline_upstream_matched = pd.DataFrame()
     if ctx_stops and not fw.empty:
         up = store.arrivals_for_trips(fw["trip_key"].unique())
         up = up[up["stop_id"].isin(ctx_stops)]
+        if not fb.empty:
+            up_b = store.arrivals_for_trips(fb["trip_key"].unique())
+            up_b = up_b[up_b["stop_id"].isin(ctx_stops)]
+            if not up_b.empty:
+                baseline_upstream_matched = match_arrivals(up_b, static, d.schedule_match_tolerance_sec)
         if not up.empty:
             upstream_matched = match_arrivals(up, static, d.schedule_match_tolerance_sec)
             for r in routes:
@@ -212,13 +286,17 @@ def analyze_station(store: Store, static: StaticGTFS, req: AnalysisRequest,
                 fw_r = fw[fw["route_id"] == r]
                 if fw_r.empty:
                     continue
+                fb_r = fb[fb["route_id"] == r] if not fb.empty else pd.DataFrame()
                 near = store.arrivals(ups[0], req.window_start.timestamp() - 3600, req.window_end.timestamp(), [r])
                 near_m = match_arrivals(near, static, d.schedule_match_tolerance_sec) if not near.empty else pd.DataFrame()
                 um = upstream_matched[upstream_matched["route_id"].astype(str) == r]
                 if not near_m.empty:
                     um = pd.concat([um, near_m[~near_m["trip_key"].isin(um["trip_key"])]], ignore_index=True)
+                um_b = baseline_upstream_matched[baseline_upstream_matched["route_id"].astype(str) == r] if not baseline_upstream_matched.empty else None
                 label = r if len(routes) > 1 else ""
-                evidences += at.upstream_lens(fw_r, um, ups, static, d, route_label=label)
+                evidences += at.upstream_lens(fw_r, um, ups, static, d, route_label=label,
+                                              baseline_flagged=fb_r if not fb_r.empty else None,
+                                              baseline_upstream_matched=um_b if um_b is not None and not um_b.empty else None)
                 evidences += at.gap_inheritance_lens(fw_r, um, ups[0], static, d, route_label=label)
                 evidences += at.terminal_lens(fw_r, um, terminals.get(r), static, d, route_label=label)
                 merge_stops = static.merge_routes_upstream(r, target["direction"], stop_id, d.upstream_stops_to_check)

@@ -33,9 +33,10 @@ from scipy import stats
 from ..realtime.journey import JourneySpec, LegSpec, build_leg_training
 from ..sources.gtfs_static import NY_TZ, StaticGTFS
 from ..storage.db import Store
+from .attribution import match_same_track_leaders, stratified_aipw_effect
 from .metrics import expected_wait
-from .schedule_match import match_arrivals
-from .significance import bootstrap_mean_diff, cliffs_delta, mann_whitney_p
+from .schedule_match import match_arrivals, service_date_of
+from .significance import bootstrap_mean_diff, bootstrap_mean_diff_test, cliffs_delta, mann_whitney_p
 
 MIN_CONN = 20            # connections needed before a transfer is summarised
 LATE_SEC = 180.0         # a feeder / leader is "late" from here
@@ -203,12 +204,19 @@ def transfer_summary(t: pd.DataFrame) -> dict:
     late, ok_ = t[lat >= LATE_SEC], t[lat < ON_TIME_SEC]
     eff = {"n_late": int(len(late)), "n_on_time": int(len(ok_))}
     if len(late) >= 8 and len(ok_) >= 8:
-        a, b = late["excess_wait_sec"].dropna().values, ok_["excess_wait_sec"].dropna().values
+        late_v = late.dropna(subset=["excess_wait_sec"])
+        ok_v = ok_.dropna(subset=["excess_wait_sec"])
+        a, b = late_v["excess_wait_sec"].values, ok_v["excess_wait_sec"].values
         if a.size >= 8 and b.size >= 8:
-            diff, lo, hi = bootstrap_mean_diff(a, b)
+            ba = late_v["service_date"].values if "service_date" in late_v.columns else None
+            bb = ok_v["service_date"].values if "service_date" in ok_v.columns else None
+            bres = bootstrap_mean_diff_test(a, b, blocks_a=ba, blocks_b=bb)
+            diff, lo, hi = bres["diff"], bres["ci_lo"], bres["ci_hi"]
+            pval = bres["p_value"] if bres["block_bootstrap"] else float(mann_whitney_p(a, b))
             eff.update({"excess_wait_diff_sec": float(diff), "ci_lo": float(lo), "ci_hi": float(hi),
-                        "p_value": float(mann_whitney_p(a, b)), "cliffs_delta": float(cliffs_delta(a, b)),
-                        "significant": bool(np.isfinite(lo) and lo > 0)})
+                        "p_value": float(pval), "cliffs_delta": float(cliffs_delta(a, b)),
+                        "block_bootstrap": bool(bres["block_bootstrap"]),
+                        "significant": bool(np.isfinite(lo) and lo > 0 and (np.isnan(pval) or pval < 0.05))})
         mr_l, mr_o = _rate(late["missed"]), _rate(ok_["missed"])
         eff.update({"missed_rate_late": mr_l, "missed_rate_on_time": mr_o,
                     "missed_lift": (mr_l / mr_o) if (mr_l is not None and mr_o) else None})
@@ -234,6 +242,46 @@ def _binned_lateness(store: Store, static: StaticGTFS, stop: str, routes: list[s
     return m.groupby("bin")["lateness_sec"].mean().clip(-300, 1800)
 
 
+def _daytype_of_date(static: StaticGTFS | None, d) -> int:
+    """0=weekday, 1=saturday, 2=sunday using GTFS calendar when available."""
+    if static is not None and hasattr(static, "service_daytype"):
+        try:
+            return int(static.service_daytype(d))
+        except Exception:
+            pass
+    wd = d.weekday()
+    return 2 if wd == 6 else (1 if wd == 5 else 0)
+
+
+def _deseasonalize_bins(series: pd.Series, bin_sec: int, static: StaticGTFS | None = None) -> pd.Series:
+    """Remove hour x daytype diurnal means from a bin-indexed lateness series."""
+    if series.empty:
+        return series
+    ts = series.index.to_numpy(dtype=float) * float(bin_sec)
+    loc = pd.to_datetime(ts, unit="s", utc=True).tz_convert(NY_TZ)
+    hours = loc.hour.to_numpy(dtype=int)
+    dates = (loc - pd.Timedelta(hours=3)).date
+    dt_cache: dict = {}
+    daytypes = []
+    for d in dates:
+        if d not in dt_cache:
+            dt_cache[d] = _daytype_of_date(static, d)
+        daytypes.append(dt_cache[d])
+    df = pd.DataFrame({"v": series.to_numpy(dtype=float), "h": hours, "dt": daytypes}, index=series.index)
+    cell_cnt = df.groupby(["h", "dt"])["v"].transform("size")
+    cell_mean = df.groupby(["h", "dt"])["v"].transform("mean")
+    # Fall back to weekday/weekend, then hour mean if a (hour, sat/sun) cell has only 1 bin
+    df["wk"] = (df["dt"] > 0).astype(int)
+    wk_cnt = df.groupby(["h", "wk"])["v"].transform("size")
+    wk_mean = df.groupby(["h", "wk"])["v"].transform("mean")
+    h_cnt = df.groupby("h")["v"].transform("size")
+    h_mean = df.groupby("h")["v"].transform("mean")
+    baseline = np.where(cell_cnt >= 2, cell_mean,
+                        np.where(wk_cnt >= 2, wk_mean,
+                                 np.where(h_cnt >= 2, h_mean, float(df["v"].mean()))))
+    return pd.Series(df["v"].to_numpy(dtype=float) - baseline, index=series.index, name=series.name)
+
+
 def cross_line_comovement(store: Store, static: StaticGTFS, stop_a: str, routes_a: list[str], stop_b: str, routes_b: list[str],
                           start: float, end: float, bin_sec: int = 900, disrupted_sec: float = 240.0) -> dict:
     a = _binned_lateness(store, static, stop_a, routes_a, start, end, bin_sec)
@@ -241,22 +289,31 @@ def cross_line_comovement(store: Store, static: StaticGTFS, stop_a: str, routes_
     out = {"routes_a": routes_a, "routes_b": routes_b, "bin_sec": bin_sec, "n_bins": 0, "ok": False}
     if a.empty or b.empty:
         return out
-    j = pd.concat([a.rename("a"), b.rename("b")], axis=1, join="inner")
-    out["n_bins"] = int(len(j))
-    if len(j) < 30:
+    j_raw = pd.concat([a.rename("a"), b.rename("b")], axis=1, join="inner")
+    out["n_bins"] = int(len(j_raw))
+    if len(j_raw) < 30:
         return out
-    rho, p = stats.spearmanr(j["a"], j["b"])
+    # Deseasonalize by (hour x daytype) to remove shared rush-hour diurnal confounding
+    ra = _deseasonalize_bins(a, bin_sec, static)
+    rb = _deseasonalize_bins(b, bin_sec, static)
+    j = pd.concat([ra.rename("a"), rb.rename("b")], axis=1, join="inner")
+    raw_rho = float(stats.spearmanr(j_raw["a"], j_raw["b"])[0]) if (j_raw["a"].std() > 0 and j_raw["b"].std() > 0) else 0.0
+    if j["a"].std() > 0 and j["b"].std() > 0:
+        rho, p = stats.spearmanr(j["a"], j["b"])
+    else:
+        rho, p = 0.0, 1.0
     lags = {}
     for k in (-2, -1, 0, 1, 2):
-        bb = b.copy(); bb.index = bb.index - k     # b at bin+k aligned with a at bin
-        jj = pd.concat([a.rename("a"), bb.rename("b")], axis=1, join="inner")
+        bb = rb.copy(); bb.index = bb.index - k     # b at bin+k aligned with a at bin
+        jj = pd.concat([ra.rename("a"), bb.rename("b")], axis=1, join="inner")
         if len(jj) >= 30 and jj["a"].std() > 0 and jj["b"].std() > 0:
             lags[str(k)] = float(stats.spearmanr(jj["a"], jj["b"])[0])
-    la, lb = j["a"] >= disrupted_sec, j["b"] >= disrupted_sec
+    la, lb = j_raw["a"] >= disrupted_sec, j_raw["b"] >= disrupted_sec
     p_joint, pa, pb = float((la & lb).mean()), float(la.mean()), float(lb.mean())
     lift = (p_joint / (pa * pb)) if pa * pb > 0 else None
     best = max(lags.items(), key=lambda kv: abs(kv[1])) if lags else None
     out.update({"ok": True, "spearman": float(rho) if np.isfinite(rho) else None, "p_value": float(p) if np.isfinite(p) else None,
+                "raw_spearman": float(raw_rho) if np.isfinite(raw_rho) else None, "deseasonalized": True,
                 "lags": lags, "best_lag": int(best[0]) if best else None, "best_lag_corr": best[1] if best else None,
                 "disrupted_share_a": pa, "disrupted_share_b": pb, "joint_disrupted_share": p_joint, "joint_lift": lift})
     return out
@@ -278,7 +335,9 @@ def _period_of(ts: float) -> str:
 
 def cross_line_interaction(store: Store, static: StaticGTFS, route_a: str, route_b: str, direction: str, stops: list[str],
                            start: float, end: float, window_sec: float = CONFLICT_WINDOW_SEC, min_extra_sec: float = MIN_EXTRA_SEC) -> dict | None:
-    """Time route-A trains lose at each stop shared with route B when a B train is just ahead."""
+    """Time route-A trains lose at each stop shared with route B on the **same physical track**
+    when a B train is just ahead, estimated via stratified AIPW controlling for ``(hour, daytype)``
+    and same-route gap ahead."""
     full = static.canonical_stop_sequence(route_a, direction)
     idxs = [i for i, s in enumerate(full) if s in set(stops)]
     if not idxs:
@@ -303,7 +362,14 @@ def cross_line_interaction(store: Store, static: StaticGTFS, route_a: str, route
         if s not in served_b:
             continue
         at_s = mine[mine["stop_id"] == s].drop_duplicates("trip_key").set_index("trip_key")
-        at_p = mine[mine["stop_id"] == p].drop_duplicates("trip_key").set_index("trip_key")[["lateness_sec"]].rename(columns={"lateness_sec": "lat_prev"})
+        at_p_df = mine[mine["stop_id"] == p].drop_duplicates("trip_key").sort_values("arrival_ts").copy()
+        if at_p_df.empty:
+            continue
+        if "service_date" in at_p_df.columns:
+            at_p_df["same_route_gap_sec"] = at_p_df.groupby("service_date")["arrival_ts"].diff()
+        else:
+            at_p_df["same_route_gap_sec"] = at_p_df["arrival_ts"].diff()
+        at_p = at_p_df.set_index("trip_key")[["lateness_sec", "same_route_gap_sec"]].rename(columns={"lateness_sec": "lat_prev"})
         j = at_s.join(at_p, how="inner").dropna(subset=["lat_prev", "lateness_sec"])
         if len(j) < 40:
             continue
@@ -312,28 +378,38 @@ def cross_line_interaction(store: Store, static: StaticGTFS, route_a: str, route
         oth = others[others["stop_id"] == s].sort_values("arrival_ts")
         if oth.empty:
             continue
-        o_ts = oth["arrival_ts"].values.astype(float)
-        o_lat = oth["lateness_sec"].values.astype(float)
-        idx = np.searchsorted(o_ts, j["projected"].values, side="right") - 1
-        has = idx >= 0
-        gap = np.where(has, j["projected"].values - o_ts[np.clip(idx, 0, None)], np.inf)
-        leader_late = np.where(has, o_lat[np.clip(idx, 0, None)], np.nan)
+        gap, leader_late, _, track_filtered = match_same_track_leaders(j, oth, projected_col="projected")
         j["conflict"] = gap <= window_sec
         j["leader_late"] = leader_late
         j["delta"] = j["lateness_sec"] - j["lat_prev"]
+        loc = pd.to_datetime(j["arrival_ts"], unit="s", utc=True).dt.tz_convert(NY_TZ)
+        j["hour"] = loc.dt.hour.astype(int)
+        j["daytype"] = np.where(loc.dt.dayofweek >= 5, "weekend", "weekday")
         j["period"] = [_period_of(ts) for ts in j["arrival_ts"]]
 
         def _stats(jj: pd.DataFrame) -> dict | None:
             c, nc = jj[jj["conflict"]], jj[~jj["conflict"]]
             if len(c) < 15 or len(nc) < 15:
                 return None
-            diff, lo, hi = bootstrap_mean_diff(c["delta"].values, nc["delta"].values)
-            pval = mann_whitney_p(c["delta"].values, nc["delta"].values)
+            eff = stratified_aipw_effect(jj, treat_col="conflict", outcome_col="delta",
+                                         cov_col="same_route_gap_sec", block_col="service_date")
+            if eff is None:
+                return None
+            diff, lo, hi, pval = eff["extra_sec"], eff["ci_lo"], eff["ci_hi"], eff["p_value"]
             cl = c[c["leader_late"] >= LATE_SEC]
-            extra_late = float(cl["delta"].mean() - nc["delta"].mean()) if len(cl) >= 8 else None
-            return {"n": int(len(jj)), "n_conflict": int(len(c)), "conflict_rate": float(len(c) / len(jj)), "extra_sec": float(diff),
-                    "ci_lo": float(lo), "ci_hi": float(hi), "p_value": float(pval), "extra_when_leader_late_sec": extra_late,
-                    "n_leader_late": int(len(cl)), "significant": bool(np.isfinite(lo) and lo > 0 and pval < 0.05 and diff >= min_extra_sec)}
+            extra_late = None
+            if len(cl) >= 8:
+                sub_l = pd.concat([cl.assign(_cl=True), nc.assign(_cl=False)], ignore_index=True)
+                eff_l = stratified_aipw_effect(sub_l, treat_col="_cl", outcome_col="delta",
+                                               cov_col="same_route_gap_sec", block_col="service_date",
+                                               min_treated=8, min_control=15)
+                extra_late = float(eff_l["extra_sec"]) if eff_l is not None else float(cl["delta"].mean() - nc["delta"].mean())
+            return {"n": int(len(jj)), "n_conflict": int(len(c)), "conflict_rate": float(len(c) / len(jj)),
+                    "extra_sec": float(diff), "raw_extra_sec": float(eff["raw_extra_sec"]),
+                    "ci_lo": float(lo), "ci_hi": float(hi), "p_value": float(pval),
+                    "extra_when_leader_late_sec": extra_late, "n_leader_late": int(len(cl)),
+                    "track_filtered": bool(track_filtered), "stratified": True,
+                    "significant": bool(np.isfinite(lo) and lo > 0 and pval < 0.05 and diff >= min_extra_sec)}
 
         overall = _stats(j)
         if overall is None:
@@ -382,29 +458,68 @@ def _hourly_mean(df: pd.DataFrame, ts_col: str, val_col: str, min_n: int = 3) ->
 
 
 def origin_wait_excess(store: Store, static: StaticGTFS, leg: LegSpec, start: float, end: float) -> tuple[list, list]:
-    """Expected wait from observed headways minus the scheduled expected wait, by hour."""
-    obs = store.arrivals(leg.from_stop, start, end, leg.routes).sort_values("arrival_ts")
+    """Expected wait from observed headways minus the same-daytype scheduled expected wait, by hour.
+
+    Matches every observed day's headways against that day's own schedule daytype
+    (weekday / Saturday / Sunday, including GTFS holiday calendars) before aggregating
+    across daytypes, preventing weekend schedules from being compared to weekday headways.
+    """
+    obs = store.arrivals(leg.from_stop, start, end, leg.routes).sort_values("arrival_ts").copy()
     if len(obs) < 10:
         return [None] * 24, [0] * 24
-    obs["hw"] = obs["arrival_ts"].diff()
-    obs = obs[(obs["hw"] > 30) & (obs["hw"] < 3600)]
+    starts = obs["start_date"] if "start_date" in obs.columns else [None] * len(obs)
+    tids = obs["trip_id"] if "trip_id" in obs.columns else [None] * len(obs)
+    obs["service_date"] = [service_date_of(t, s, tid) for t, s, tid in zip(obs["arrival_ts"], starts, tids)]
+    obs["hw"] = obs.groupby("service_date")["arrival_ts"].diff()
+    obs = obs[(obs["hw"] > 30) & (obs["hw"] < 3600)].copy()
+    if obs.empty:
+        return [None] * 24, [0] * 24
     obs["hour"] = pd.to_datetime(obs["arrival_ts"], unit="s", utc=True).dt.tz_convert(NY_TZ).dt.hour
-    # scheduled reference: the most recent weekday in range
-    d = datetime.fromtimestamp(end, NY_TZ).date() - timedelta(days=1)
-    while d.weekday() >= 5:
-        d -= timedelta(days=1)
-    ev = static.scheduled_stop_events(leg.from_stop, d, leg.routes).sort_values("arrival_ts")
-    ev["hw"] = ev["arrival_ts"].diff()
-    ev["hour"] = ((ev["arrival_sec"] // 3600) % 24).astype(int)
-    sched = {h: expected_wait(g["hw"].dropna()) for h, g in ev.groupby("hour") if len(g["hw"].dropna()) >= 2}
+    dt_map = {d: _daytype_of_date(static, d) for d in obs["service_date"].unique()}
+    obs["daytype"] = obs["service_date"].map(dt_map)
+
+    # Scheduled expected wait per (daytype, hour), cached by active GTFS service pattern
+    sched_by_dt: dict[int, dict[int, float]] = {}
+    sched_pattern_cache: dict[frozenset, dict[int, float]] = {}
+    for dt_val, grp_dt in obs.groupby("daytype", sort=False):
+        # Use a representative observed date of this daytype that has scheduled events
+        rep_dates = sorted(grp_dt["service_date"].unique(), reverse=True)
+        for rd in rep_dates:
+            act = frozenset(static.active_services(rd)) if hasattr(static, "active_services") else frozenset([rd])
+            if act in sched_pattern_cache:
+                sched_by_dt[int(dt_val)] = sched_pattern_cache[act]
+                break
+            ev = static.scheduled_stop_events(leg.from_stop, rd, leg.routes).sort_values("arrival_ts")
+            if ev.empty:
+                continue
+            ev = ev.copy()
+            ev["hw"] = ev["arrival_ts"].diff()
+            ev["hour"] = ((ev["arrival_sec"] // 3600) % 24).astype(int)
+            sm = {int(h): expected_wait(g["hw"].dropna()) for h, g in ev.groupby("hour") if len(g["hw"].dropna()) >= 2}
+            if sm:
+                sched_pattern_cache[act] = sm
+                sched_by_dt[int(dt_val)] = sm
+                break
+
     means, ns = [], []
     for h in range(24):
-        g = obs[obs["hour"] == h]["hw"]
-        ns.append(int(len(g)))
-        if len(g) >= 5 and h in sched:
-            means.append(float(expected_wait(g) - sched[h]))
-        else:
+        gh = obs[obs["hour"] == h]
+        ns.append(int(len(gh)))
+        if len(gh) < 5:
             means.append(None)
+            continue
+        w_sum = 0.0
+        exc_sum = 0.0
+        for dt_val, gdt in gh.groupby("daytype", sort=False):
+            sm = sched_by_dt.get(int(dt_val))
+            if not sm or h not in sm or not np.isfinite(sm[h]):
+                continue
+            ew = expected_wait(gdt["hw"])
+            if np.isfinite(ew):
+                n_dt = float(len(gdt))
+                exc_sum += n_dt * (ew - sm[h])
+                w_sum += n_dt
+        means.append(float(exc_sum / w_sum) if w_sum >= 5 else None)
     return means, ns
 
 

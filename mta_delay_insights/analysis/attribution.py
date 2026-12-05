@@ -40,7 +40,7 @@ from scipy import stats
 
 from .. import config
 from ..sources.alerts import alert_kind
-from ..sources.gtfs_static import StaticGTFS
+from ..sources.gtfs_static import NY_TZ, StaticGTFS
 from . import trends as tr
 from .significance import mann_whitney_p
 
@@ -155,7 +155,7 @@ def alerts_lens(flagged: pd.DataFrame, alerts: pd.DataFrame, route_ids: list[str
         return out
     ts = flagged["arrival_ts"].values
     routes = flagged["route_id"].astype(str).values
-    unplanned_cat = np.array([None] * len(flagged), dtype=object)
+    unplanned_masks: dict[str, np.ndarray] = {}
     planned_hit = np.zeros(len(flagged), dtype=bool)
     stop_set = set(stop_ids)
     for a in alerts.itertuples(index=False):
@@ -176,33 +176,52 @@ def alerts_lens(flagged: pd.DataFrame, alerts: pd.DataFrame, route_ids: list[str
         if a.planned:
             planned_hit |= m
         else:
-            for i in np.where(m)[0]:
-                if unplanned_cat[i] is None or unplanned_cat[i] == "unknown":
-                    unplanned_cat[i] = a.cause_category
+            cat = str(a.cause_category) if (a.cause_category is not None and str(a.cause_category).strip()) else "unknown"
+            if cat not in unplanned_masks:
+                unplanned_masks[cat] = np.zeros(len(flagged), dtype=bool)
+            unplanned_masks[cat] |= m
     prob = flagged["problem"].values.astype(bool)
-    n_prob = prob.sum()
+    n_prob = int(prob.sum())
     if n_prob < MIN_LATE:
         return out
-    covered = unplanned_cat != None  # noqa: E711
-    if n_prob and covered.any() and (~covered).any():
-        p_with = prob[covered].mean()
-        p_without = prob[~covered].mean()
-        lift = _lift(p_with, p_without)
-        cats = pd.Series(unplanned_cat[prob & covered]).value_counts()
-        for cat, n in cats.items():
-            cat_share = n / n_prob
+    if unplanned_masks:
+        covered_any = np.logical_or.reduce(list(unplanned_masks.values()))
+        no_alert_mask = ~covered_any
+        cat_rows: list[tuple[int, str, Evidence]] = []
+        for cat in sorted(unplanned_masks):
+            cat_mask = unplanned_masks[cat]
+            if not cat_mask.any():
+                continue
+            n_cat_prob = int(prob[cat_mask].sum())
+            cat_share = n_cat_prob / n_prob
             if cat_share < 0.03:
                 continue
+            # Per-category p_with vs clean no-alert baseline (falling back to ~cat_mask if every train had an alert)
+            p_with = float(prob[cat_mask].mean())
+            if no_alert_mask.any():
+                p_without = float(prob[no_alert_mask].mean())
+            elif (~cat_mask).any():
+                p_without = float(prob[~cat_mask].mean())
+            else:
+                continue
+            p_without_cat = float(prob[~cat_mask].mean()) if (~cat_mask).any() else float("nan")
+            lift = _lift(p_with, p_without)
             conf = 0.7 if lift >= defaults.alert_lift_threshold else 0.45
-            out.append(Evidence("alerts", cat, float(cat_share), _finite_lift(lift), conf,
-                                f"{cat_share:.0%} of problem arrivals happened while an MTA '{cat}' alert was active "
-                                f"for the line (problem rate {p_with:.0%} with an alert vs {p_without:.0%} without, lift {lift:.1f}x).",
-                                {"alert_category": cat, "n_problem_covered": int(n), "p_with": p_with, "p_without": p_without}))
+            ev = Evidence(
+                "alerts", cat, float(cat_share), _finite_lift(lift), conf,
+                f"{cat_share:.0%} of problem arrivals happened while an MTA '{cat}' alert was active "
+                f"for the line (problem rate {p_with:.0%} with '{cat}' alert vs {p_without:.0%} without alerts, lift {lift:.1f}x).",
+                {"alert_category": cat, "n_problem_covered": n_cat_prob, "n_covered": int(cat_mask.sum()),
+                 "p_with": p_with, "p_without": p_without, "p_without_cat": p_without_cat, "multi_label": True},
+            )
+            cat_rows.append((-n_cat_prob, cat, ev))
+        cat_rows.sort(key=lambda x: (x[0], x[1]))
+        out.extend(ev for _, _, ev in cat_rows)
     if n_prob and planned_hit.any():
-        p_with = prob[planned_hit].mean()
-        p_without = prob[~planned_hit].mean() if (~planned_hit).any() else float("nan")
+        p_with = float(prob[planned_hit].mean())
+        p_without = float(prob[~planned_hit].mean()) if (~planned_hit).any() else float("nan")
         lift = _lift(p_with, p_without)
-        share = prob[planned_hit].sum() / n_prob
+        share = float(prob[planned_hit].sum() / n_prob)
         if share >= 0.03:
             out.append(Evidence("planned_work", "planned_work", float(share), _finite_lift(lift),
                                 0.6 if lift >= 1.3 else 0.35,
@@ -211,13 +230,74 @@ def alerts_lens(flagged: pd.DataFrame, alerts: pd.DataFrame, route_ids: list[str
     return out
 
 
-def upstream_lens(flagged: pd.DataFrame, upstream_matched: pd.DataFrame, upstream_stops: list[str],
-                  static: StaticGTFS | None, defaults: config.AnalysisDefaults = config.DEFAULTS,
-                  route_label: str = "") -> list[Evidence]:
+def _segment_excess_stats(
+    target_df: pd.DataFrame,
+    upstream_df: pd.DataFrame,
+    stops_chain: list[str],
+    name,
+) -> pd.DataFrame:
+    """Per-segment run-time excess (actual minus scheduled) across ALL trips in ``target_df``."""
+    if target_df is None or target_df.empty or upstream_df is None or upstream_df.empty:
+        return pd.DataFrame()
+    tgt = target_df.drop_duplicates("trip_key")
+    arr_piv = upstream_df.pivot_table(index="trip_key", columns="stop_id", values="arrival_ts", aggfunc="first")
+    sch_piv = upstream_df.pivot_table(index="trip_key", columns="stop_id", values="sched_arrival_ts", aggfunc="first")
+    tgt_arr = tgt.set_index("trip_key")["arrival_ts"]
+    tgt_sch = tgt.set_index("trip_key")["sched_arrival_ts"]
+    common_tks = [tk for tk in tgt["trip_key"] if tk in arr_piv.index]
+    if not common_tks:
+        return pd.DataFrame()
+    arr_sub = arr_piv.reindex(common_tks)
+    sch_sub = sch_piv.reindex(common_tks)
+    t_arr_sub = tgt_arr.reindex(common_tks)
+    t_sch_sub = tgt_sch.reindex(common_tks)
+
+    rows = []
+    for i in range(len(stops_chain) - 1):
+        s_from, s_to = stops_chain[i], stops_chain[i + 1]
+        if s_from not in arr_sub.columns or s_from not in sch_sub.columns:
+            continue
+        a0 = pd.to_numeric(arr_sub[s_from], errors="coerce").to_numpy(dtype=float)
+        c0 = pd.to_numeric(sch_sub[s_from], errors="coerce").to_numpy(dtype=float)
+        if s_to == "__target__":
+            a1 = pd.to_numeric(t_arr_sub, errors="coerce").to_numpy(dtype=float)
+            c1 = pd.to_numeric(t_sch_sub, errors="coerce").to_numpy(dtype=float)
+        else:
+            if s_to not in arr_sub.columns or s_to not in sch_sub.columns:
+                continue
+            a1 = pd.to_numeric(arr_sub[s_to], errors="coerce").to_numpy(dtype=float)
+            c1 = pd.to_numeric(sch_sub[s_to], errors="coerce").to_numpy(dtype=float)
+        ok = np.isfinite(a0) & np.isfinite(a1) & np.isfinite(c0) & np.isfinite(c1)
+        if not ok.any():
+            continue
+        exc = (a1[ok] - a0[ok]) - (c1[ok] - c0[ok])
+        rows.append({
+            "from": s_from, "to": s_to, "from_name": name(s_from),
+            "to_name": "target" if s_to == "__target__" else name(s_to),
+            "n": int(exc.size),
+            "mean_excess_sec": float(np.mean(exc)),
+            "median_excess_sec": float(np.median(exc)),
+            "p75_excess_sec": float(np.quantile(exc, 0.75)),
+        })
+    return pd.DataFrame(rows)
+
+
+def upstream_lens(
+    flagged: pd.DataFrame,
+    upstream_matched: pd.DataFrame,
+    upstream_stops: list[str],
+    static: StaticGTFS | None,
+    defaults: config.AnalysisDefaults = config.DEFAULTS,
+    route_label: str = "",
+    baseline_flagged: pd.DataFrame | None = None,
+    baseline_upstream_matched: pd.DataFrame | None = None,
+) -> list[Evidence]:
     """``upstream_stops`` nearest-first. ``upstream_matched`` has lateness at those stops.
 
-    Emits a *location* evidence (inherited vs local) and, from the per-segment
-    run-time excess, a *cause* evidence (single slow segment vs spread-out dwell loss).
+    Emits a *location* evidence (inherited vs local share among late trains) and, from
+    **unconditional** per-segment run-time excess across ALL trains (window minus baseline
+    when baseline frames are provided, eliminating ``is_late`` collider selection bias),
+    a *cause* evidence (single slow segment vs spread-out dwell loss).
     """
     out: list[Evidence] = []
     if upstream_matched is None or upstream_matched.empty or not upstream_stops or flagged.empty:
@@ -232,8 +312,6 @@ def upstream_lens(flagged: pd.DataFrame, upstream_matched: pd.DataFrame, upstrea
     name = (lambda s: static.stop_name(s) if static else s)
     rl = f"[{route_label}] " if route_label else ""
     piv = upstream_matched.pivot_table(index="trip_key", columns="stop_id", values="lateness_sec", aggfunc="first")
-    arr_piv = upstream_matched.pivot_table(index="trip_key", columns="stop_id", values="arrival_ts", aggfunc="first")
-    sch_piv = upstream_matched.pivot_table(index="trip_key", columns="stop_id", values="sched_arrival_ts", aggfunc="first")
     chain = list(reversed(upstream_stops))  # farthest -> nearest
     origins: dict[str, int] = {}
     inherited = 0
@@ -260,31 +338,29 @@ def upstream_lens(flagged: pd.DataFrame, upstream_matched: pd.DataFrame, upstrea
         return out
     inh_share = inherited / n_eval
     local_share = 1 - inh_share
-    # Segment run-time excess (actual minus scheduled) between consecutive stops for late trips.
-    seg_rows = []
+    # Unconditional per-segment run-time excess across ALL trains (eliminating is_late collider bias).
     stops_chain = chain + ["__target__"]
-    tgt_arr = late.set_index("trip_key")["arrival_ts"]
-    tgt_sch = late.set_index("trip_key")["sched_arrival_ts"]
-    for i in range(len(stops_chain) - 1):
-        s_from, s_to = stops_chain[i], stops_chain[i + 1]
-        excess = []
-        for tk in late["trip_key"]:
-            if tk not in arr_piv.index:
-                continue
-            a0 = arr_piv.loc[tk].get(s_from, np.nan); c0 = sch_piv.loc[tk].get(s_from, np.nan)
-            if s_to == "__target__":
-                a1 = tgt_arr.get(tk, np.nan); c1 = tgt_sch.get(tk, np.nan)
-            else:
-                a1 = arr_piv.loc[tk].get(s_to, np.nan); c1 = sch_piv.loc[tk].get(s_to, np.nan)
-            if all(np.isfinite(v) for v in (a0, a1, c0, c1)):
-                excess.append((a1 - a0) - (c1 - c0))
-        if excess:
-            seg_rows.append({"from": s_from, "to": s_to, "from_name": name(s_from),
-                             "to_name": "target" if s_to == "__target__" else name(s_to),
-                             "n": len(excess), "median_excess_sec": float(np.median(excess)),
-                             "p75_excess_sec": float(np.quantile(excess, 0.75))})
-    segs = pd.DataFrame(seg_rows)
-    worst = segs.sort_values("median_excess_sec", ascending=False).iloc[0] if len(segs) else None
+    win_segs = _segment_excess_stats(flagged, upstream_matched, stops_chain, name)
+    has_base = (baseline_flagged is not None and not baseline_flagged.empty
+                and baseline_upstream_matched is not None and not baseline_upstream_matched.empty)
+    if not win_segs.empty:
+        win_segs["window_mean_excess_sec"] = win_segs["mean_excess_sec"]
+        win_segs["window_median_excess_sec"] = win_segs["median_excess_sec"]
+        win_segs["unconditional"] = True
+        if has_base:
+            base_segs = _segment_excess_stats(baseline_flagged, baseline_upstream_matched, stops_chain, name)
+            if not base_segs.empty:
+                bmap = base_segs.set_index(["from", "to"])
+                bm_mean = [float(bmap.loc[(r["from"], r["to"]), "mean_excess_sec"]) if (r["from"], r["to"]) in bmap.index else 0.0
+                           for _, r in win_segs.iterrows()]
+                bm_med = [float(bmap.loc[(r["from"], r["to"]), "median_excess_sec"]) if (r["from"], r["to"]) in bmap.index else 0.0
+                          for _, r in win_segs.iterrows()]
+                win_segs["baseline_mean_excess_sec"] = bm_mean
+                win_segs["baseline_median_excess_sec"] = bm_med
+                win_segs["mean_excess_sec"] = win_segs["window_mean_excess_sec"] - win_segs["baseline_mean_excess_sec"]
+                win_segs["median_excess_sec"] = win_segs["window_median_excess_sec"] - win_segs["baseline_median_excess_sec"]
+    segs = win_segs
+    worst = segs.sort_values("mean_excess_sec", ascending=False).iloc[0] if len(segs) else None
     origin_tbl = sorted(origins.items(), key=lambda kv: -kv[1])
     origin_desc = ", ".join(f"{_origin_label(o, name)}: {n}" for o, n in origin_tbl[:4])
     qual = "late" if thr == defaults.late_threshold_sec else f"mildly late (>= {MILD_LATE_SEC}s)"
@@ -299,30 +375,33 @@ def upstream_lens(flagged: pd.DataFrame, upstream_matched: pd.DataFrame, upstrea
     else:
         cause, conf = "mixed_origin", 0.4
         summ = f"{rl}Delay origin is mixed: {inh_share:.0%} inherited upstream, {local_share:.0%} on the approach. Origins: {origin_desc}."
-    if worst is not None and worst["median_excess_sec"] > 30:
-        summ += (f" Largest time loss on segment {worst['from_name']} -> {worst['to_name']} "
-                 f"(median +{worst['median_excess_sec']:.0f}s vs schedule).")
+    if worst is not None and worst["mean_excess_sec"] > 30:
+        ref_lbl = "vs baseline" if has_base else "vs schedule"
+        summ += (f" Largest unconditional time loss on segment {worst['from_name']} -> {worst['to_name']} "
+                 f"(mean +{worst['mean_excess_sec']:.0f}s {ref_lbl} across all trains).")
     out.append(Evidence("upstream", cause, float(max(inh_share, local_share)), float("nan"), conf, summ,
                         {"route": route_label, "inherited_share": inh_share, "local_share": local_share, "n_evaluated": n_eval,
-                         "lateness_threshold_sec": thr,
+                         "late_share": float(len(late) / max(len(flagged), 1)),
+                         "lateness_threshold_sec": thr, "unconditional_segments": True, "baseline_adjusted": bool(has_base),
                          "origins": [{"origin": o, "label": _origin_label(o, name), "n": n} for o, n in origin_tbl],
                          "segments": segs}))
-    # Run-time pattern: one slow segment vs. loss spread across stops.
+    # Run-time pattern: one slow segment vs. loss spread across stops (on unconditional segment excess).
     if len(segs) >= 2:
-        lossy = segs[segs["median_excess_sec"] >= 20]
-        total = float(segs["median_excess_sec"].clip(lower=0).sum())
+        lossy = segs[segs["mean_excess_sec"] >= 20]
+        total = float(segs["mean_excess_sec"].clip(lower=0).sum())
         if total > 0 and worst is not None:
-            top_share = float(worst["median_excess_sec"] / total)
-            seg_desc = ", ".join(f"{r.from_name} -> {r.to_name} +{r.median_excess_sec:.0f}s" for r in lossy.itertuples(index=False))
+            top_share = float(worst["mean_excess_sec"] / total)
+            seg_desc = ", ".join(f"{r.from_name} -> {r.to_name} +{r.mean_excess_sec:.0f}s" for r in lossy.itertuples(index=False))
             if len(lossy) >= 3 and top_share < 0.5:
                 out.append(Evidence("run_time_pattern", "dwell_time", float(min(1.0, len(lossy) / max(len(segs), 1))), float("nan"), 0.5,
                                     f"{rl}Time is lost a little at every stop ({seg_desc}): a dwell-time / crowding pattern rather than one bad segment.",
-                                    {"route": route_label, "segments": lossy, "top_segment_share": top_share}))
-            elif len(segs) >= 3 and worst["median_excess_sec"] >= 60 and top_share >= 0.6:
+                                    {"route": route_label, "segments": lossy, "top_segment_share": top_share, "unconditional": True}))
+            elif len(segs) >= 3 and worst["mean_excess_sec"] >= 60 and top_share >= 0.6:
                 out.append(Evidence("run_time_pattern", "segment_restriction", top_share, float("nan"), 0.5,
                                     f"{rl}{top_share:.0%} of the run-time loss sits on one segment ({worst['from_name']} -> {worst['to_name']}, "
-                                    f"median +{worst['median_excess_sec']:.0f}s): a signal timer, speed restriction, or failure on that segment.",
-                                    {"route": route_label, "segment": f"{worst['from_name']} -> {worst['to_name']}", "top_segment_share": top_share}))
+                                    f"unconditional mean +{worst['mean_excess_sec']:.0f}s): a signal timer, speed restriction, or failure on that segment.",
+                                    {"route": route_label, "segment": f"{worst['from_name']} -> {worst['to_name']}",
+                                     "top_segment_share": top_share, "unconditional": True}))
     return out
 
 
@@ -369,15 +448,269 @@ def gap_inheritance_lens(flagged: pd.DataFrame, upstream_matched: pd.DataFrame, 
     return out
 
 
+def _clean_track(series: pd.Series | None, n: int) -> np.ndarray:
+    """Normalize ``actual_track`` values to stripped strings or None."""
+    if series is None:
+        return np.array([None] * n, dtype=object)
+    out = np.empty(n, dtype=object)
+    for i, v in enumerate(series):
+        if v is None or (isinstance(v, (float, np.floating)) and np.isnan(v)) or pd.isna(v):
+            out[i] = None
+        else:
+            s = str(v).strip()
+            out[i] = None if (not s or s.lower() in ("nan", "none")) else s
+    return out
+
+
+def match_same_track_leaders(
+    mine_df: pd.DataFrame,
+    others_df: pd.DataFrame,
+    projected_col: str = "projected",
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, bool]:
+    """Find the most recent other-route arrival before each train's ``projected`` time.
+
+    When ``actual_track`` is populated on both ``mine_df`` and ``others_df``, strictly
+    restricts matches to the EXACT same physical track (eliminating cross-track fake
+    express/local merge conflicts). Falls back to stop-level matching when track data
+    is unavailable.
+
+    Returns ``(gap_sec, leader_lateness, leader_route, track_filtered)``.
+    """
+    n = len(mine_df)
+    gap = np.full(n, np.inf, dtype=float)
+    leader_lat = np.full(n, np.nan, dtype=float)
+    leader_route = np.full(n, None, dtype=object)
+    if n == 0 or others_df.empty:
+        return gap, leader_lat, leader_route, False
+
+    proj = mine_df[projected_col].to_numpy(dtype=float)
+    m_trk = _clean_track(mine_df["actual_track"] if "actual_track" in mine_df.columns else None, n)
+    o_trk = _clean_track(others_df["actual_track"] if "actual_track" in others_df.columns else None, len(others_df))
+    has_track = bool(any(t is not None for t in m_trk) and any(t is not None for t in o_trk))
+
+    o_ts_all = others_df["arrival_ts"].to_numpy(dtype=float)
+    o_lat_all = pd.to_numeric(others_df["lateness_sec"], errors="coerce").to_numpy(dtype=float) if "lateness_sec" in others_df.columns else np.full(len(others_df), np.nan)
+    o_rt_all = others_df["route_id"].astype(str).to_numpy(dtype=object) if "route_id" in others_df.columns else np.full(len(others_df), "", dtype=object)
+
+    def _match_subset(m_idx: np.ndarray, o_idx: np.ndarray) -> None:
+        if m_idx.size == 0 or o_idx.size == 0:
+            return
+        ots = o_ts_all[o_idx]
+        order = np.argsort(ots)
+        ots_s = ots[order]
+        olat_s = o_lat_all[o_idx[order]]
+        ort_s = o_rt_all[o_idx[order]]
+        p_sub = proj[m_idx]
+        pos = np.searchsorted(ots_s, p_sub, side="right") - 1
+        ok = pos >= 0
+        if ok.any():
+            sel_m = m_idx[ok]
+            sel_o = pos[ok]
+            gap[sel_m] = p_sub[ok] - ots_s[sel_o]
+            leader_lat[sel_m] = olat_s[sel_o]
+            leader_route[sel_m] = ort_s[sel_o]
+
+    if not has_track:
+        _match_subset(np.arange(n), np.arange(len(others_df)))
+        return gap, leader_lat, leader_route, False
+
+    # Same-track matching: each populated track matches ONLY the same track; untracked rows match only untracked rows.
+    tracks = {t for t in m_trk if t is not None}
+    for trk in sorted(tracks):
+        m_idx = np.where(m_trk == trk)[0]
+        o_idx = np.where(o_trk == trk)[0]
+        _match_subset(m_idx, o_idx)
+    m_none = np.where(pd.isna(m_trk))[0]
+    o_none = np.where(pd.isna(o_trk))[0]
+    if m_none.size and o_none.size:
+        _match_subset(m_none, o_none)
+    return gap, leader_lat, leader_route, True
+
+
+def stratified_aipw_effect(
+    df: pd.DataFrame,
+    treat_col: str = "conflict",
+    outcome_col: str = "delta",
+    cov_col: str | None = "same_route_gap_sec",
+    block_col: str | None = "service_date",
+    min_treated: int = 15,
+    min_control: int = 15,
+    alpha: float = 0.05,
+) -> dict | None:
+    """Doubly-robust Stratified AIPW-ATT (and AIPW-ATE) controlling for ``(hour, daytype)``
+    and pre-treatment same-route gap ahead, with day-clustered influence-function SE/CI/p.
+
+    Eliminates time-of-day congestion confounding where peak hours have both higher
+    conflict probability and higher dwell losses even with zero true merge physics.
+    """
+    if df.empty or treat_col not in df.columns or outcome_col not in df.columns:
+        return None
+    d = df.copy()
+    d["_y"] = pd.to_numeric(d[outcome_col], errors="coerce")
+    d = d[np.isfinite(d["_y"])].copy()
+    d["_t"] = d[treat_col].astype(bool)
+    n_t_all = int(d["_t"].sum())
+    n_c_all = int((~d["_t"]).sum())
+    if n_t_all < min_treated or n_c_all < min_control:
+        return None
+
+    raw_diff = float(d.loc[d["_t"], "_y"].mean() - d.loc[~d["_t"], "_y"].mean())
+
+    # Derive NY local hour & daytype if not already present
+    if "hour" not in d.columns or "daytype" not in d.columns:
+        if "arrival_ts" in d.columns:
+            loc = pd.to_datetime(d["arrival_ts"], unit="s", utc=True).dt.tz_convert(NY_TZ)
+            if "hour" not in d.columns:
+                d["hour"] = loc.dt.hour.astype(int)
+            if "daytype" not in d.columns:
+                d["daytype"] = np.where(loc.dt.dayofweek >= 5, "weekend", "weekday")
+        else:
+            if "hour" not in d.columns:
+                d["hour"] = 0
+            if "daytype" not in d.columns:
+                d["daytype"] = "weekday"
+
+    if "hour_band" not in d.columns:
+        h = d["hour"].astype(int)
+        d["hour_band"] = np.where(h.isin([7, 8, 9]), "am_peak",
+                                  np.where(h.isin([16, 17, 18, 19]), "pm_peak",
+                                           np.where((h >= 10) & (h < 16), "midday", "offpeak")))
+
+    # Choose finest stratification with sufficient treated/control overlap
+    strata_candidates = [("hour", "daytype"), ("hour",), ("hour_band", "daytype")]
+    ov = None
+    strata_used: tuple[str, ...] = ()
+    min_ov_t = max(5, min(10, min_treated // 2))
+    min_ov_c = max(5, min(10, min_control // 2))
+    for cols in strata_candidates:
+        if not all(c in d.columns for c in cols):
+            continue
+        key = d[list(cols)].astype(str).agg("|".join, axis=1)
+        counts = pd.DataFrame({"k": key, "t": d["_t"].astype(int)}).groupby("k", sort=False)["t"].agg(["sum", "size"])
+        counts["c"] = counts["size"] - counts["sum"]
+        good_keys = set(counts[(counts["sum"] >= 2) & (counts["c"] >= 2)].index)
+        sub = d.loc[key.isin(good_keys)].copy()
+        if int(sub["_t"].sum()) >= min_ov_t and int((~sub["_t"]).sum()) >= min_ov_c:
+            sub["_stratum"] = key.loc[sub.index]
+            ov = sub
+            strata_used = cols
+            break
+    if ov is None:
+        return None  # Complete separation by hour/daytype: no causal overlap
+
+    y = ov["_y"].to_numpy(dtype=float)
+    t = ov["_t"].to_numpy(dtype=float)
+    s_labels = ov["_stratum"].to_numpy(dtype=object)
+    uniq_s, s_inv = np.unique(s_labels, return_inverse=True)
+    n_ov = len(ov)
+    n1 = float(t.sum())
+    n0 = float(n_ov - n1)
+
+    # Propensity scores e(S) = P(T=1 | S), clipped for positivity
+    s_n = np.bincount(s_inv, minlength=len(uniq_s)).astype(float)
+    s_t = np.bincount(s_inv, weights=t, minlength=len(uniq_s)).astype(float)
+    s_c = s_n - s_t
+    e_s = np.clip(s_t / np.maximum(s_n, 1.0), 0.05, 0.95)
+    e = e_s[s_inv]
+
+    # Outcome models mu_0(X, S) and mu_1(X, S) with stratum fixed effects + optional same-route gap slope
+    y0_mean_s = np.bincount(s_inv, weights=(1.0 - t) * y, minlength=len(uniq_s)) / np.maximum(s_c, 1.0)
+    y1_mean_s = np.bincount(s_inv, weights=t * y, minlength=len(uniq_s)) / np.maximum(s_t, 1.0)
+    mu0 = y0_mean_s[s_inv].copy()
+    mu1 = y1_mean_s[s_inv].copy()
+
+    cov_used = False
+    if cov_col and cov_col in ov.columns:
+        x_raw = pd.to_numeric(ov[cov_col], errors="coerce").to_numpy(dtype=float)
+        fin_x = np.isfinite(x_raw)
+        if fin_x.sum() >= 10:
+            x = np.clip(np.where(fin_x, x_raw, float(np.nanmedian(x_raw[fin_x]))), 0.0, 1800.0)
+            x0_mean_s = np.bincount(s_inv, weights=(1.0 - t) * x, minlength=len(uniq_s)) / np.maximum(s_c, 1.0)
+            x1_mean_s = np.bincount(s_inv, weights=t * x, minlength=len(uniq_s)) / np.maximum(s_t, 1.0)
+            # Fit pooled within-stratum slope on controls (and treated) with tiny ridge stabilization
+            dx0 = x - x0_mean_s[s_inv]
+            m0 = (t == 0.0)
+            denom0 = float(np.sum(dx0[m0] ** 2))
+            if denom0 > 1e-6:
+                ridge0 = 1e-3 * n0 * float(np.var(x[m0]) + 1.0)
+                beta0 = float(np.sum(dx0[m0] * (y[m0] - y0_mean_s[s_inv[m0]])) / (denom0 + ridge0))
+                mu0 = y0_mean_s[s_inv] + beta0 * dx0
+                cov_used = True
+            dx1 = x - x1_mean_s[s_inv]
+            m1 = (t == 1.0)
+            denom1 = float(np.sum(dx1[m1] ** 2))
+            if denom1 > 1e-6:
+                ridge1 = 1e-3 * n1 * float(np.var(x[m1]) + 1.0)
+                beta1 = float(np.sum(dx1[m1] * (y[m1] - y1_mean_s[s_inv[m1]])) / (denom1 + ridge1))
+                mu1 = y1_mean_s[s_inv] + beta1 * dx1
+
+    # Doubly-robust AIPW-ATT estimator (Hajek-stabilized control odds weights)
+    w0_raw = (1.0 - t) * (e / (1.0 - e))
+    w0_sum = float(w0_raw.sum())
+    w0 = w0_raw * (n1 / w0_sum) if w0_sum > 0 else w0_raw
+    att = float(np.sum(t * (y - mu0)) / n1 - np.sum(w0 * (y - mu0)) / n1)
+
+    # Also compute AIPW-ATE for diagnostic completeness
+    psi_ate = (mu1 - mu0) + t * (y - mu1) / e - (1.0 - t) * (y - mu0) / (1.0 - e)
+    ate = float(np.mean(psi_ate))
+
+    # Asymptotically linear influence function for ATT (cluster-robust by service_date when >= 3 days)
+    phi = (n_ov / n1) * (t * (y - mu0 - att) - w0 * (y - mu0))
+    n_clusters = None
+    if block_col and block_col in ov.columns:
+        blk = ov[block_col].astype(str).to_numpy()
+        uniq_b, b_inv = np.unique(blk, return_inverse=True)
+        g = len(uniq_b)
+        if g >= 3:
+            u_g = np.bincount(b_inv, weights=phi, minlength=g)
+            var_att = float((g / (g - 1.0)) * np.sum(u_g ** 2) / (n_ov ** 2))
+            df_t = float(g - 1)
+            n_clusters = int(g)
+        else:
+            var_att = float(np.var(phi, ddof=1) / n_ov) if n_ov > 1 else 0.0
+            df_t = float(max(1, n_ov - 1))
+    else:
+        var_att = float(np.var(phi, ddof=1) / n_ov) if n_ov > 1 else 0.0
+        df_t = float(max(1, n_ov - 1))
+
+    se = float(np.sqrt(max(0.0, var_att)))
+    t_crit = float(stats.t.ppf(1.0 - alpha / 2.0, df=df_t))
+    ci_lo = float(att - t_crit * se)
+    ci_hi = float(att + t_crit * se)
+    if se > 0 and np.isfinite(se):
+        p_val = float(2.0 * stats.t.sf(abs(att) / se, df=df_t))
+    else:
+        p_val = 1.0 if att == 0.0 else 0.0
+
+    return {
+        "extra_sec": att,
+        "ate_sec": ate,
+        "raw_extra_sec": raw_diff,
+        "se": se,
+        "ci_lo": ci_lo,
+        "ci_hi": ci_hi,
+        "p_value": p_val,
+        "n_overlap": int(n_ov),
+        "n_conflict": int(n1),
+        "n_free": int(n0),
+        "n_conflict_all": n_t_all,
+        "n_free_all": n_c_all,
+        "strata_used": list(strata_used),
+        "n_strata": int(len(uniq_s)),
+        "cov_controlled": cov_used,
+        "n_clusters": n_clusters,
+    }
+
+
 def merge_lens(flagged: pd.DataFrame, upstream_matched: pd.DataFrame, route_id: str, upstream_stops: list[str],
                merge_stops: dict[str, list[str]], static: StaticGTFS | None, conflict_window_sec: int = 180,
                min_extra_sec: float = 45.0) -> list[Evidence]:
     """Do trains of ``route_id`` lose time at an interlining stop when another route's train
-    is just ahead of where they *would* have arrived?
+    is just ahead of where they *would* have arrived on the **same physical track**?
 
-    ``merge_stops`` maps other route -> stops they share with this route on the approach.
-    Conflict = another route's train arrived at the merge stop within ``conflict_window_sec``
-    before this train's unimpeded arrival (scheduled arrival + lateness at the previous stop).
+    Restricts conflict detection to same ``actual_track`` when track data is populated and
+    estimates a doubly-robust stratified AIPW merge effect controlling for ``(hour, daytype)``
+    and pre-treatment same-route headway gap so peak congestion does not masquerade as merge delay.
     """
     out: list[Evidence] = []
     if upstream_matched is None or upstream_matched.empty or flagged.empty or not upstream_stops:
@@ -389,46 +722,75 @@ def merge_lens(flagged: pd.DataFrame, upstream_matched: pd.DataFrame, route_id: 
     others = um[um["route_id"] != str(route_id)]
     if mine.empty or others.empty:
         return out
-    tgt = flagged[flagged["route_id"].astype(str) == str(route_id)].set_index("trip_key")
+    tgt = flagged[flagged["route_id"].astype(str) == str(route_id)].drop_duplicates("trip_key").set_index("trip_key")
     shared = {s for stops in merge_stops.values() for s in stops}
     best = None
     for i, s in enumerate(chain):
         if s not in shared or i == 0:
             continue
         prev = chain[i - 1]
-        at_s = mine[mine["stop_id"] == s].set_index("trip_key")
-        at_prev = mine[mine["stop_id"] == prev].set_index("trip_key")[["lateness_sec"]].rename(columns={"lateness_sec": "lat_prev"})
-        j = at_s.join(at_prev, how="inner")
+        at_s = mine[mine["stop_id"] == s].drop_duplicates("trip_key").set_index("trip_key")
+        at_prev_df = mine[mine["stop_id"] == prev].drop_duplicates("trip_key").sort_values("arrival_ts").copy()
+        if at_prev_df.empty:
+            continue
+        # Pre-treatment same-route gap ahead at previous stop (within service day)
+        if "service_date" in at_prev_df.columns:
+            at_prev_df["same_route_gap_sec"] = at_prev_df.groupby("service_date")["arrival_ts"].diff()
+        else:
+            at_prev_df["same_route_gap_sec"] = at_prev_df["arrival_ts"].diff()
+        at_prev = at_prev_df.set_index("trip_key")[["lateness_sec", "same_route_gap_sec"]].rename(
+            columns={"lateness_sec": "lat_prev"})
+        j = at_s.join(at_prev, how="inner").dropna(subset=["lat_prev", "lateness_sec"])
         if len(j) < 40:
             continue
         j["projected"] = j["sched_arrival_ts"] + j["lat_prev"]
-        oth = np.sort(others[others["stop_id"] == s]["arrival_ts"].values)
-        if oth.size == 0:
+        oth_s = others[others["stop_id"] == s]
+        if oth_s.empty:
             continue
-        idx = np.searchsorted(oth, j["projected"].values, side="right") - 1
-        prev_other = np.where(idx >= 0, oth[np.clip(idx, 0, None)], -np.inf)
-        j["conflict"] = (j["projected"].values - prev_other) <= conflict_window_sec
+        gap, _, leader_rt, track_filtered = match_same_track_leaders(j, oth_s, projected_col="projected")
+        j["conflict"] = gap <= conflict_window_sec
+        j["leader_route"] = leader_rt
         j["delta"] = j["lateness_sec"] - j["lat_prev"]
-        c, nc = j[j["conflict"]], j[~j["conflict"]]
-        if len(c) < 15 or len(nc) < 15:
+        loc = pd.to_datetime(j["arrival_ts"], unit="s", utc=True).dt.tz_convert(NY_TZ)
+        j["hour"] = loc.dt.hour.astype(int)
+        j["daytype"] = np.where(loc.dt.dayofweek >= 5, "weekend", "weekday")
+        if "service_date" not in j.columns:
+            j["service_date"] = (loc - pd.Timedelta(hours=3)).dt.date
+
+        eff = stratified_aipw_effect(j, treat_col="conflict", outcome_col="delta",
+                                     cov_col="same_route_gap_sec", block_col="service_date")
+        if eff is None:
             continue
-        extra = float(c["delta"].mean() - nc["delta"].mean())
-        p = mann_whitney_p(c["delta"].values, nc["delta"].values)
-        if extra >= min_extra_sec and p < 0.05 and (best is None or extra > best["extra"]):
+        extra = eff["extra_sec"]
+        p = eff["p_value"]
+        if extra >= min_extra_sec and p < 0.05 and eff["ci_lo"] > 0 and (best is None or extra > best["extra"]):
+            c = j[j["conflict"]]
             tgt_c = tgt.reindex(c.index)
             share = float(tgt_c["problem"].sum() / max(tgt["problem"].sum(), 1)) if "problem" in tgt else float("nan")
-            leaders = others[others["stop_id"] == s]["route_id"].value_counts().to_dict()
-            best = {"stop": s, "extra": extra, "p": p, "n_conflict": int(len(c)), "n_free": int(len(nc)),
-                    "share": share, "leaders": leaders, "conflict_rate": float(len(c) / len(j))}
+            lr_series = pd.Series([r for r in c["leader_route"] if r is not None and str(r)])
+            leaders = lr_series.value_counts().to_dict() if not lr_series.empty else oth_s["route_id"].value_counts().to_dict()
+            best = {
+                "stop": s, "extra": extra, "raw_extra": eff["raw_extra_sec"], "ate": eff["ate_sec"],
+                "ci_lo": eff["ci_lo"], "ci_hi": eff["ci_hi"], "p": p,
+                "n_conflict": int(eff["n_conflict_all"]), "n_free": int(eff["n_free_all"]),
+                "n_overlap": int(eff["n_overlap"]), "share": share, "leaders": leaders,
+                "conflict_rate": float(len(c) / len(j)), "track_filtered": track_filtered,
+                "strata_used": eff["strata_used"], "cov_controlled": eff["cov_controlled"],
+            }
     if best:
         nm = static.stop_name(best["stop"]) if static else best["stop"]
+        trk_note = " on the same track" if best["track_filtered"] else ""
         out.append(Evidence("merge", "interlining_merge", best["share"], float("nan"), 0.6,
-                            f"[{route_id}] Trains that would arrive at {nm} within {conflict_window_sec}s behind a "
+                            f"[{route_id}] Trains that would arrive at {nm}{trk_note} within {conflict_window_sec}s behind a "
                             f"{'/'.join(map(str, best['leaders']))} train lose {best['extra']:.0f}s more there than others "
-                            f"(p={best['p']:.3f}; {best['conflict_rate']:.0%} of trips affected); "
+                            f"(stratified AIPW, p={best['p']:.3f}; {best['conflict_rate']:.0%} of trips affected); "
                             f"{best['share']:.0%} of problem arrivals at the target had such a conflict.",
                             {"merge_stop": best["stop"], "merge_stop_name": nm, "leader_routes": best["leaders"],
-                             "extra_sec": best["extra"], "p": best["p"], "n_conflict": best["n_conflict"], "n_free": best["n_free"]}))
+                             "extra_sec": best["extra"], "raw_extra_sec": best["raw_extra"], "ate_sec": best["ate"],
+                             "ci_lo": best["ci_lo"], "ci_hi": best["ci_hi"], "p": best["p"],
+                             "n_conflict": best["n_conflict"], "n_free": best["n_free"], "n_overlap": best["n_overlap"],
+                             "track_filtered": best["track_filtered"], "stratified": True,
+                             "strata_used": best["strata_used"], "cov_controlled": best["cov_controlled"]}))
     return out
 
 
