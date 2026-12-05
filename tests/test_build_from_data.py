@@ -141,11 +141,43 @@ def test_client_schedule_export(static, tmp_path):
     assert len(ls) > 50 and all(len(x) == 3 and 0 <= x[1] < len(ln["stops"]) for x in ls) and ls == sorted(ls, key=lambda x: x[2])
     assert cs["route_feeds"]["6"] == "1234567S" and cs["target_feeds"]
     # transfers: the 6 and the 4 share Grand Central (same stop id in the mini corridor): the same platform, or the one
-    # across it, so no walk is booked whatever transfers.txt says (its figure is a station-wide allowance)
+    # across it, so no walk is booked whatever transfers.txt says (its figure is a station-wide allowance).
+    # Both 4_N and 6_N stay in tx["631N"] so riders arriving on 4 can transfer to 6 (callers filter out origin route);
+    # a single-route stop like 632N still has no self-transfer onto 6.
     tx = cs["transfers"]
-    assert {o["line"] for o in tx["631N"]} >= {"4_N"} and all(o["stop"] == "631N" and o["min_sec"] == 0 for o in tx["631N"] if o["line"] == "4_N")
-    assert all(o["line"].split("_")[0] != "6" for o in tx.get("631N", [])), "never a transfer onto the same route"
+    assert {o["line"] for o in tx["631N"]} >= {"4_N", "6_N"} and all(o["stop"] == "631N" and o["min_sec"] == 0 for o in tx["631N"] if o["line"] in ("4_N", "6_N"))
+    assert all(o["line"].split("_")[0] != "6" for o in tx.get("632N", [])), "single-route stop has no self-transfer onto the same route"
     # the engine's endpoints go in beside the feed URLs when a base is given; alerts_url still means the MTA feed
     cs2 = export_client_schedule(static, resolved, [], tmp_path, now, feeds, api_base="https://engine.example")
     assert cs2["api_base"] == "https://engine.example/" and cs2["live_url"] == "https://engine.example/data/live.json"
     assert cs2["alerts_url"] == cs["alerts_url"] == config.rt_feed_url("subway_alerts_json") and "api_base" not in cs
+
+
+def test_build_from_data_with_bundle_dir_upfront_and_age_thresholds(static, mini_gtfs_dir, tmp_path):
+    from tests.test_bundle import _write_synthetic_bundle
+
+    data_dir, targets_path, _ = make_branch_dir(static, tmp_path / "data-branch")
+    now = datetime.combine(START + timedelta(days=10), datetime.min.time(), NY_TZ)
+    # Bundle 10 days old -> installed upfront with age_status="warn"
+    bdir = _write_synthetic_bundle(tmp_path / "models-branch", built_ts=now.timestamp() - 10 * 86400, mae=41.0, cov=0.81)
+    idx = build_site.build_from_data(build_args(
+        data_dir, targets_path, mini_gtfs_dir, tmp_path / "site_warn",
+        skip_learned=True, now=now, bundle_dir=str(bdir),
+    ))
+    out = tmp_path / "site_warn" / "data"
+    st = json.loads((out / "status.json").read_text())
+    assert st["bundle"]["installed"] is True and st["bundle"]["age_status"] == "warn"
+    assert st["bundle"]["warn_days"] == 7.0 and st["bundle"]["critical_days"] == 21.0
+    assert st["datasets"]["client_model"]["routes_carry"] == 22
+    assert idx["learned_model"]["status"] == "ok" and idx["learned_model"]["mae_model"] == 41.0
+    dig = json.loads((out / "digest.json").read_text())
+    assert any(it["kind"] == "model" and "41 s" in it["text"] for it in dig["items"])
+
+    # Bundle 24 days old -> installed upfront with age_status="critical"
+    bdir_crit = _write_synthetic_bundle(tmp_path / "models-crit", built_ts=now.timestamp() - 24 * 86400, mae=41.0, cov=0.81)
+    build_site.build_from_data(build_args(
+        data_dir, targets_path, mini_gtfs_dir, tmp_path / "site_crit",
+        skip_learned=True, now=now, bundle_dir=str(bdir_crit),
+    ))
+    st_crit = json.loads((tmp_path / "site_crit" / "data" / "status.json").read_text())
+    assert st_crit["bundle"]["installed"] is True and st_crit["bundle"]["age_status"] == "critical" and st_crit["bundle"]["warning"]

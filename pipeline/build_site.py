@@ -400,17 +400,48 @@ def live_snapshot(static: StaticGTFS, resolved: list[dict], models: dict, alerts
 def build(data_dir: Path, site_src: Path, out: Path, static: StaticGTFS, targets: dict, store: Store,
           alerts: pd.DataFrame, context: dict[str, pd.DataFrame | None], runs: list[dict], now: datetime,
           mode: str, feed_bytes: dict[str, bytes] | None = None, skip_learned: bool = False, jobs: int = 1,
-          gtfs_path: str | Path | None = None, api_base: str | None = None) -> dict:
+          gtfs_path: str | Path | None = None, api_base: str | None = None,
+          bundle_dir: str | Path | None = None, bundle_max_age_days: float = 30.0,
+          bundle_min_routes: int = 20, bundle_require_weekend: bool = True) -> dict:
     """``skip_learned``: no arrival-model training (a stub card; the Mac's bundle installs the real one). ``jobs`` > 1
     with ``gtfs_path``: the station analyses and model fits run in worker processes over a snapshot of the store.
-    ``api_base``: the engine's origin, published as ``api_base``/``live_url``/... ``context["_coverage"]``, when
-    set, is the polling coverage the analyses scale by (a mirror's); else it comes from the collect runs."""
+    ``api_base``: the engine's origin, published as ``api_base``/``live_url``/... ``bundle_dir``: install/load the
+    Mac model bundle upfront before building live.json, alerts.json, status.json, index.json, and digest.json.
+    ``context["_coverage"]``, when set, is the polling coverage the analyses scale by (a mirror's); else it comes from
+    the collect runs."""
     out_data = out / "data"
     if out.exists():
         shutil.rmtree(out)
     shutil.copytree(site_src, out)
     (out_data / "reports").mkdir(parents=True, exist_ok=True)
     (out_data / "models").mkdir(parents=True, exist_ok=True)
+    bundle_status: dict | None = None
+    bundle_installed = False
+    bundle_card_bytes: bytes | None = None
+    if bundle_dir is not None:
+        from . import bundle as bd
+        bpath = Path(bundle_dir)
+        if bpath.exists():
+            try:
+                rep = bd.install(
+                    bpath, out_data, max_age_days=bundle_max_age_days, now=now.timestamp(),
+                    min_routes=bundle_min_routes, require_weekend_bands=bundle_require_weekend,
+                )
+                bundle_installed = bool(rep.get("installed"))
+                bundle_status = {
+                    k: rep[k] for k in ("installed", "version", "built_at", "age_days", "age_status",
+                                        "warn_days", "critical_days", "max_age_days", "warning", "reason", "failures")
+                    if k in rep
+                }
+                if bundle_installed and (out_data / "models" / "arrival.card.json").exists():
+                    bundle_card_bytes = (out_data / "models" / "arrival.card.json").read_bytes()
+                elif not bundle_installed:
+                    logging.warning("bundle from %s not installed (%s): falling back to local fit", bpath, rep.get("reason"))
+            except SystemExit as exc:
+                logging.warning("bundle from %s failed verification (%s): falling back to local fit", bpath, exc)
+                bundle_status = {"installed": False, "reason": str(exc), "age_status": "rejected"}
+        else:
+            bundle_status = {"installed": False, "reason": "missing", "age_status": "missing"}
     snapshot, snap_dir = None, None
     if jobs > 1 and gtfs_path and len(targets["targets"]) > 1:
         snap_dir = tempfile.mkdtemp(prefix="site_store_")
@@ -430,16 +461,20 @@ def build(data_dir: Path, site_src: Path, out: Path, static: StaticGTFS, targets
         (out_data / "models" / f"journey_{jid}.json").write_text(json.dumps(m.to_dict(), default=str))
     if skip_learned:
         learned = ArrivalModel()
-        (out_data / "models" / "arrival.card.json").write_text(json.dumps(
-            {"status": "skipped", "generated_at": now.isoformat(),
-             "note": "the arrival model is trained on the Mac and its card installed from the model bundle (pipeline/bundle.py)"}))
+        if bundle_card_bytes is None:
+            (out_data / "models" / "arrival.card.json").write_text(json.dumps(
+                {"status": "skipped", "generated_at": now.isoformat(),
+                 "note": "the arrival model is trained on the Mac and its card installed from the model bundle (pipeline/bundle.py)"}))
     else:
         try:
             learned = train_learned(store, static, alerts, context, context.get("_network_arrivals"), context.get("_eta_samples"), out_data / "models")
         except Exception as exc:
             logging.warning("learned model failed: %s", exc)
             learned = ArrivalModel()
-            (out_data / "models" / "arrival.card.json").write_text(json.dumps({"status": "error", "error": str(exc)[:300]}))
+            if bundle_card_bytes is None:
+                (out_data / "models" / "arrival.card.json").write_text(json.dumps({"status": "error", "error": str(exc)[:300]}))
+        if bundle_card_bytes is not None:
+            (out_data / "models" / "arrival.card.json").write_bytes(bundle_card_bytes)
     hz = context.get("_holds")
     if hz is not None and not hz.empty:
         # the snapshot's "holds in the last hour" reads the store; the build's store has no dwells of its own
@@ -447,15 +482,18 @@ def build(data_dir: Path, site_src: Path, out: Path, static: StaticGTFS, targets
         if not recent.empty:
             store.insert_dwells(recent)
     # the client prediction engine: tables the browser and the phone apply to the live feeds
-    try:
-        from mta_delay_insights.realtime.client_model import fit_client_model
-        cm_arr = pd.concat([store.arrivals(), context.get("_network_arrivals", pd.DataFrame())], ignore_index=True).drop_duplicates(["trip_key", "stop_id"])
-        client_model = fit_client_model(context.get("_eta_samples"), cm_arr, context.get("_holds"), static, now.isoformat())
-    except Exception as exc:
-        logging.warning("client model failed: %s", exc)
-        from mta_delay_insights.realtime.client_model import fit_client_model
-        client_model = fit_client_model(None, None, None, None, now.isoformat()) | {"error": str(exc)[:200]}
-    (out_data / "client_model.json").write_text(json.dumps(client_model, default=str))
+    if bundle_installed and (out_data / "client_model.json").exists():
+        client_model = json.loads((out_data / "client_model.json").read_text())
+    else:
+        try:
+            from mta_delay_insights.realtime.client_model import fit_client_model
+            cm_arr = pd.concat([store.arrivals(), context.get("_network_arrivals", pd.DataFrame())], ignore_index=True).drop_duplicates(["trip_key", "stop_id"])
+            client_model = fit_client_model(context.get("_eta_samples"), cm_arr, context.get("_holds"), static, now.isoformat())
+        except Exception as exc:
+            logging.warning("client model failed: %s", exc)
+            from mta_delay_insights.realtime.client_model import fit_client_model
+            client_model = fit_client_model(None, None, None, None, now.isoformat()) | {"error": str(exc)[:200]}
+        (out_data / "client_model.json").write_text(json.dumps(client_model, default=str))
     live = live_snapshot(static, resolved, models, alerts, now, feed_bytes, specs, jmodels, context, learned, store, hold_model=client_model.get("hold_survival"))
     try:
         from mta_delay_insights.realtime.client_export import export_client_schedule
@@ -576,10 +614,13 @@ def build(data_dir: Path, site_src: Path, out: Path, static: StaticGTFS, targets
         cs_lines = json.loads((out_data / "client_schedule.json").read_text()).get("lines", {})
     except Exception:
         cs_lines = {}
-    delay_model = assess_current_alerts(cur_alerts, live, now.timestamp(), store=store, static=static, lines=cs_lines)
+    bundled_dm = bundle_installed and (out_data / "delay_model.json").exists()
+    dm_path = (out_data / "delay_model.json") if bundled_dm else Path("data/delay_model.json")
+    delay_model = assess_current_alerts(cur_alerts, live, now.timestamp(), model_path=dm_path, store=store, static=static, lines=cs_lines)
     prewarns: list[dict] = []
     if delay_model:
-        (out_data / "delay_model.json").write_text(json.dumps(delay_model, separators=(",", ":")))
+        if not bundled_dm:
+            (out_data / "delay_model.json").write_text(json.dumps(delay_model, separators=(",", ":")))
         try:
             from mta_delay_insights.analysis.schedule_match import match_arrivals
             from mta_delay_insights.realtime import delay_service
@@ -641,6 +682,8 @@ def build(data_dir: Path, site_src: Path, out: Path, static: StaticGTFS, targets
               "days_with_data": len(per_day), "runs": runs[-60:],
               "context": {k: (int(len(v)) if v is not None and hasattr(v, "__len__") else 0) for k, v in context.items() if not k.startswith("_")},
               "datasets": datasets, "gtfs": gtfs_info, "learned_skipped": bool(skip_learned), "jobs": int(jobs)}
+    if bundle_status is not None:
+        status["bundle"] = bundle_status
     (out_data / "status.json").write_text(json.dumps(status, default=str))
     try:
         card_on_disk = json.loads((out_data / "models" / "arrival.card.json").read_text())
@@ -748,9 +791,15 @@ def build_from_data(args) -> dict:
     now = (datetime.fromisoformat(now_arg) if isinstance(now_arg, str) else now_arg) or datetime.now(NY_TZ)
     if now.tzinfo is None:
         now = now.replace(tzinfo=NY_TZ)
+    bundle_dir = getattr(args, "bundle_dir", None) or None
+    bundle_max_age = float(getattr(args, "bundle_max_age_days", 30.0) or 30.0)
+    bundle_min_routes = int(getattr(args, "bundle_min_routes", 20) if getattr(args, "bundle_min_routes", None) is not None else 20)
+    bundle_req_wknd = not bool(getattr(args, "bundle_no_require_weekend", False))
     return build(data_dir, Path(args.site_src), Path(args.out), static, targets, store, alerts, context,
                  lib.load_runs(data_dir), now, "live", feed_bytes,
-                 skip_learned=skip_learned, jobs=jobs, gtfs_path=args.gtfs, api_base=api_base)
+                 skip_learned=skip_learned, jobs=jobs, gtfs_path=args.gtfs, api_base=api_base,
+                 bundle_dir=bundle_dir, bundle_max_age_days=bundle_max_age,
+                 bundle_min_routes=bundle_min_routes, bundle_require_weekend=bundle_req_wknd)
 
 
 def build_synthetic(args) -> dict:
@@ -841,6 +890,11 @@ def main(argv=None) -> int:
     ap.add_argument("--jobs", type=int, default=1, help="worker processes for the station analyses and model fits")
     ap.add_argument("--api-base", default=os.environ.get("WHICHWAY_API_BASE") or None,
                     help="the engine's origin, published as api_base/live_url/assessed_alerts_url/reports_base/stations_catalog")
+    ap.add_argument("--bundle-dir", default=None,
+                    help="Mac model bundle directory (e.g. models-branch) installed upfront before live/alerts/status/digest")
+    ap.add_argument("--bundle-max-age-days", type=float, default=30.0)
+    ap.add_argument("--bundle-min-routes", type=int, default=20)
+    ap.add_argument("--bundle-no-require-weekend", action="store_true")
     ap.add_argument("--refresh-learned-index", action="store_true",
                     help="only rewrite <out>/data/index.json's learned_model from the model card now installed there")
     ap.add_argument("--now", default=None, help="build as of this ISO time instead of the clock (reproducible replays)")

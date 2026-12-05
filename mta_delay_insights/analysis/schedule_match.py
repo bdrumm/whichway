@@ -40,7 +40,11 @@ def service_date_of(arrival_ts: float, start_date: str | None, trip_id: str | No
 
 
 def match_arrivals(arrivals: pd.DataFrame, static: StaticGTFS, tolerance_sec: int | None = None) -> pd.DataFrame:
-    """Return ``arrivals`` with schedule columns added (one stop_id or many)."""
+    """Return ``arrivals`` with schedule columns added (one stop_id or many).
+
+    ``static`` may be a single :class:`StaticGTFS` or a multi-pick provider ``callable(service_date) -> StaticGTFS | None``
+    (e.g. :class:`pipeline.gtfs.GTFSCache`).
+    """
     tol = tolerance_sec or config.DEFAULTS.schedule_match_tolerance_sec
     if arrivals.empty:
         out = arrivals.copy()
@@ -52,9 +56,23 @@ def match_arrivals(arrivals: pd.DataFrame, static: StaticGTFS, tolerance_sec: in
     arr["service_date"] = [service_date_of(t, s, tid) for t, s, tid in zip(arr["arrival_ts"], starts, arr["trip_id"])]
     arr["_suffix"] = arr["trip_id"].map(rt_trip_suffix)
     arr["_stem"] = arr["trip_id"].map(rt_trip_stem)
+    static_is_callable = callable(static)
+    sd_cache: dict[date, StaticGTFS | None] = {}
+
+    def _static_for(sd: date) -> StaticGTFS | None:
+        if not static_is_callable:
+            return static
+        if sd not in sd_cache:
+            sd_cache[sd] = static(sd)
+        return sd_cache[sd]
+
     pieces = []
     for (sd, stop_id), grp in arr.groupby(["service_date", "stop_id"], sort=False):
-        sched = static.scheduled_stop_events(stop_id, sd, route_ids=sorted(grp["route_id"].dropna().unique()))
+        st = _static_for(sd)
+        if st is None:
+            pieces.append(_match_group(grp, pd.DataFrame(), tol))
+            continue
+        sched = st.scheduled_stop_events(stop_id, sd, route_ids=sorted(grp["route_id"].dropna().unique()))
         pieces.append(_match_group(grp, sched, tol))
     out = pd.concat(pieces)
     # Safety check for >24:00 trips arriving after 06:00 or non-standard ids: if a trip_id/stem match is ~-86400 s
@@ -64,7 +82,10 @@ def match_arrivals(arrivals: pd.DataFrame, static: StaticGTFS, tolerance_sec: in
         retry = out.loc[bad_24h].copy()
         retry["service_date"] = retry["service_date"].map(lambda d: d - timedelta(days=1))
         for (sd_prev, stop_id), grp in retry.groupby(["service_date", "stop_id"], sort=False):
-            sched_prev = static.scheduled_stop_events(stop_id, sd_prev, route_ids=sorted(grp["route_id"].dropna().unique()))
+            st_prev = _static_for(sd_prev)
+            if st_prev is None:
+                continue
+            sched_prev = st_prev.scheduled_stop_events(stop_id, sd_prev, route_ids=sorted(grp["route_id"].dropna().unique()))
             if sched_prev.empty:
                 continue
             rem = _match_group(grp, sched_prev, tol)

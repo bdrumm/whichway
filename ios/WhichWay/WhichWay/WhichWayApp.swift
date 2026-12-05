@@ -18,6 +18,8 @@ struct WhichWayApp: App {
         MarkMomentIntent.handler = { TripRecorder.shared.markMoment() }
         // and its "End": the route closed by hand, from any phase
         EndRouteIntent.handler = { TripRecorder.shared.endByHand() }
+        // route tapped Commute Outlook notifications into the Go tab's origin -> dest trip
+        OutlookService.installNotificationDelegate()
     }
 
     var body: some Scene {

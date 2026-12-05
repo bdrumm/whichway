@@ -88,3 +88,40 @@ def test_atlas_app_js_wires_predict_board_and_null_guards():
     assert "predictBoard" in app_src and "function predictedBoard(" in app_src
     assert "headway_cv_peak != null" in app_src and "headway_cv_offpeak != null" in app_src
     assert "lm.mae_feed != null" in app_src and "lm.mae_model != null" in app_src
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_web_and_atlas_ux_quick_wins():
+    for js_rel in ("site/app.js", "site/charts.js", "site/rt-client.js", "site/map/app.js"):
+        r = subprocess.run(["node", "--check", str(ROOT / js_rel)], capture_output=True, text=True)
+        assert r.returncode == 0, f"{js_rel}: {r.stderr}"
+
+    index_html = (ROOT / "site/index.html").read_text()
+    map_html = (ROOT / "site/map/index.html").read_text()
+    site_app = (ROOT / "site/app.js").read_text()
+    map_app = (ROOT / "site/map/app.js").read_text()
+    charts_js = (ROOT / "site/charts.js").read_text()
+
+    # Unified WhichWay brand
+    assert "<title>WhichWay</title>" in index_html
+    assert "<span>WhichWay</span>" in index_html
+    assert "<title>WhichWay Atlas</title>" in map_html
+    assert "WhichWay <span>Atlas</span>" in map_html
+    assert 'cats.push("WhichWay")' in map_app
+
+    # Mobile-visible Reports link in Atlas header
+    assert 'href="../" title="The classic report pages">Reports</a>' in map_html
+    assert 'class="icon-btn hide-sm" href="../"' not in map_html
+
+    # Stale branch URL fixed & model_manifest.json freshness rendered on #/data and #/model
+    assert "claude/train-delay-analysis-framework" not in site_app
+    assert "blob/main/docs/METHODOLOGY.md" in site_app
+    assert "model_manifest.json" in site_app and "bundleFreshness" in site_app
+
+    # Train speeds in mph (matching iOS)
+    assert "km/h" not in site_app and "km/h" not in map_app
+    assert "mph" in site_app and "mph" in map_app
+
+    # Touch/tap support alongside hover in charts.js
+    assert charts_js.count('"pointerdown"') >= 4
+

@@ -2,6 +2,30 @@ import Foundation
 import Observation
 import UserNotifications
 
+/// A trip opened by tapping a Commute Outlook notification (`outlookOrigin` -> `outlookDest`).
+struct PendingOutlookTrip: Equatable {
+    let id = UUID()
+    let origin: String
+    let dest: String
+}
+
+/// Handles Commute Outlook notification taps (and foreground presentation) and routes them into `OutlookService.shared`.
+final class OutlookNotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
+    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler completionHandler: @escaping () -> Void) {
+        let info = response.notification.request.content.userInfo
+        if let origin = info["outlookOrigin"] as? String, let dest = info["outlookDest"] as? String, !origin.isEmpty, !dest.isEmpty {
+            Task { @MainActor in
+                OutlookService.shared.openFromNotification(origin: origin, dest: dest)
+            }
+        }
+        completionHandler()
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification, withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        completionHandler([.banner, .sound])
+    }
+}
+
 /// The commute outlook on the phone: the trips the rider is expected to make today and tomorrow
 /// (`CommuteOutlook`), and, once the rider turns it on, a local notification ahead of each (`OutlookNotifications`).
 /// Off until the rider turns it on in Settings; while off, no notification is scheduled and nothing else changes.
@@ -11,6 +35,12 @@ import UserNotifications
 final class OutlookService {
     static let shared = OutlookService()
     static let settingsKey = "outlookSettings"
+    private static let notificationDelegate = OutlookNotificationDelegate()
+
+    /// Installs the `UNUserNotificationCenterDelegate` so tapping an Outlook notification opens its origin -> dest trip.
+    static func installNotificationDelegate() {
+        UNUserNotificationCenter.current().delegate = notificationDelegate
+    }
 
     private(set) var settings: OutlookSettings
     /// The expected trips as last computed, today first.
@@ -19,11 +49,22 @@ final class OutlookService {
     private(set) var scheduled: [OutlookAlert] = []
     /// The rider turned it on but notifications are not allowed for the app.
     private(set) var denied = false
+    /// Set when the rider taps a Commute Outlook notification; consumed by `PlannerView`.
+    private(set) var pendingTrip: PendingOutlookTrip? = nil
     @ObservationIgnored private let defaults: UserDefaults
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         settings = defaults.data(forKey: OutlookService.settingsKey).flatMap { try? JSONDecoder().decode(OutlookSettings.self, from: $0) } ?? OutlookSettings()
+    }
+
+    func openFromNotification(origin: String, dest: String) {
+        pendingTrip = PendingOutlookTrip(origin: origin, dest: dest)
+    }
+
+    func consumePendingTrip() -> PendingOutlookTrip? {
+        defer { pendingTrip = nil }
+        return pendingTrip
     }
 
     private func save() {

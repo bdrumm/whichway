@@ -21,6 +21,7 @@ The training table is exported so richer models can be trained elsewhere.
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import dataclass, field, asdict
 from datetime import datetime, timedelta
 
@@ -649,3 +650,148 @@ def leave_by(spec: JourneySpec, model: JourneyModel | None, arrive_by_ts: float,
             "confidence": confidence, "minutes_until_leave": (leave_ts - now) / 60.0, "legs": legs,
             "text": f"To arrive by {_hhmm(arrive_by_ts)} with {confidence:.0%} confidence, be on the platform by {_hhmm(leave_ts)} "
                     f"({total_cons / 60:.0f} min budget; a typical trip takes {total_typ / 60:.0f} min)"}
+
+
+# --------------------------------------------------------------------------- #
+# Exact joint bimodal transfer-catch risk (mirrors Swift TransferRisk)
+# --------------------------------------------------------------------------- #
+class TransferRisk:
+    """Exact analytical transfer-catch probabilities, bimodal arrival expectation/quantiles, and arrive-by probability.
+
+    Models each leg's arrival distribution as a continuous two-piece normal anchored at ``p50`` with lower/upper
+    half-scales ``(p50 - p10) / z_0.9`` and ``(p90 - p50) / z_0.9`` (preserving asymmetric right-skewed delay tails),
+    matching ``TransferRisk`` in ``ios/WhichWay/WhichWay/Core/Planner.swift`` bit-for-bit.
+    """
+
+    Z90 = 1.2815515655446004
+    SQRT_2PI = math.sqrt(2.0 * math.pi)
+    DEFAULT_FALLBACK_HEADWAY_SEC = 480.0
+
+    @staticmethod
+    def normal_cdf(x: float) -> float:
+        return 0.5 * (1.0 + math.erf(x / math.sqrt(2.0)))
+
+    @classmethod
+    def _window_cdf(cls, x: float, p10: float, p50: float, p90: float, extra_std: float = 0.0) -> float:
+        p10, p90 = min(p10, p50), max(p90, p50)
+        base = (p50 - p10) / cls.Z90 if x <= p50 else (p90 - p50) / cls.Z90
+        sigma = math.hypot(max(0.0, base), max(0.0, extra_std))
+        if sigma <= 1e-9:
+            return 0.0 if x < p50 else 1.0
+        return cls.normal_cdf((x - p50) / sigma)
+
+    @classmethod
+    def _window_mean(cls, p10: float, p50: float, p90: float) -> float:
+        p10, p90 = min(p10, p50), max(p90, p50)
+        sm = max(0.0, (p50 - p10) / cls.Z90)
+        sp = max(0.0, (p90 - p50) / cls.Z90)
+        return p50 + (sp - sm) / cls.SQRT_2PI
+
+    @classmethod
+    def arrive_by_prob(cls, components: list[dict], deadline_ts: float) -> float:
+        """Exact ``P(A <= deadline_ts)`` for a list of ``{"prob", "p10", "p50", "p90"}`` mixture components."""
+        total = 0.0
+        for c in components:
+            p = float(c["prob"])
+            if p > 0.0:
+                total += p * cls._window_cdf(deadline_ts, float(c["p10"]), float(c["p50"]), float(c["p90"]))
+        return min(max(total, 0.0), 1.0)
+
+    @classmethod
+    def _mixture_quantile(cls, components: list[dict], q: float) -> float:
+        lo = min(c["p10"] - 6.0 * max((c["p50"] - c["p10"]) / cls.Z90, 30.0) for c in components)
+        hi = max(c["p90"] + 6.0 * max((c["p90"] - c["p50"]) / cls.Z90, 30.0) for c in components)
+        for _ in range(64):
+            mid = 0.5 * (lo + hi)
+            if cls.arrive_by_prob(components, mid) < q:
+                lo = mid
+            else:
+                hi = mid
+        return 0.5 * (lo + hi)
+
+    @classmethod
+    def evaluate(
+        cls,
+        leg1_arrive: tuple[float, float, float],
+        walk_sec: float,
+        connections: list[dict],
+        *,
+        walk_std_sec: float = 0.0,
+        standing_catch_sec: float = 0.0,
+        fallback_headway_sec: float | None = None,
+        arrive_by_ts: float | None = None,
+    ) -> dict | None:
+        """Evaluate joint transfer catch probabilities and final arrival mixture.
+
+        ``leg1_arrive``: ``(p10, p50, p90)`` arrival timestamps of leg 1 at the transfer station.
+        ``connections``: list of ``{"board_ts": float, "arrive_p10": float, "arrive_p50": float, "arrive_p90": float,
+        "board_std_sec"?: float, "id"?: str, "route"?: str}``.
+        """
+        if not connections:
+            return None
+        ordered = sorted(connections, key=lambda c: float(c["board_ts"]))
+        w_sec = max(0.0, float(walk_sec))
+        w_std = max(0.0, float(walk_std_sec))
+        grace = max(0.0, float(standing_catch_sec))
+        r10 = float(leg1_arrive[0]) + w_sec
+        r50 = float(leg1_arrive[1]) + w_sec
+        r90 = float(leg1_arrive[2]) + w_sec
+        r10, r90 = min(r10, r50), max(r90, r50)
+
+        probs: list[float] = []
+        prev_cum = 0.0
+        for c in ordered:
+            deadline = float(c["board_ts"]) + grace
+            b_std = max(0.0, float(c.get("board_std_sec", 0.0) or 0.0))
+            extra_std = math.hypot(w_std, b_std)
+            cum = max(prev_cum, min(1.0, cls._window_cdf(deadline, r10, r50, r90, extra_std=extra_std)))
+            probs.append(max(0.0, cum - prev_cum))
+            prev_cum = cum
+        miss_all = max(0.0, 1.0 - prev_cum)
+
+        if fallback_headway_sec is not None and fallback_headway_sec > 0:
+            inferred_hw = float(fallback_headway_sec)
+        elif len(ordered) >= 2:
+            gaps = sorted(
+                float(ordered[i]["board_ts"]) - float(ordered[i - 1]["board_ts"])
+                for i in range(1, len(ordered))
+                if float(ordered[i]["board_ts"]) - float(ordered[i - 1]["board_ts"]) > 30.0
+            )
+            inferred_hw = gaps[len(gaps) // 2] if gaps else cls.DEFAULT_FALLBACK_HEADWAY_SEC
+        else:
+            inferred_hw = cls.DEFAULT_FALLBACK_HEADWAY_SEC
+
+        components: list[dict] = []
+        for p, c in zip(probs, ordered):
+            if p > 0.0:
+                a50 = float(c["arrive_p50"])
+                a10 = min(float(c.get("arrive_p10", a50)), a50)
+                a90 = max(float(c.get("arrive_p90", a50)), a50)
+                components.append({"prob": p, "p10": a10, "p50": a50, "p90": a90})
+        if miss_all > 1e-12:
+            last = ordered[-1]
+            a50 = float(last["arrive_p50"]) + inferred_hw
+            a10 = min(float(last.get("arrive_p10", last["arrive_p50"])) + inferred_hw, a50)
+            a90 = max(float(last.get("arrive_p90", last["arrive_p50"])) + inferred_hw, a50)
+            components.append({"prob": miss_all, "p10": a10, "p50": a50, "p90": a90})
+
+        total_p = sum(c["prob"] for c in components)
+        if total_p > 0:
+            for c in components:
+                c["prob"] /= total_p
+
+        expected = sum(c["prob"] * cls._window_mean(c["p10"], c["p50"], c["p90"]) for c in components)
+        p10 = cls._mixture_quantile(components, 0.1)
+        p50 = cls._mixture_quantile(components, 0.5)
+        p90 = cls._mixture_quantile(components, 0.9)
+        return {
+            "catch_probs": probs,
+            "catch_first_prob": probs[0],
+            "miss_all_prob": miss_all,
+            "expected_arrive_ts": expected,
+            "p10_arrive_ts": min(p10, p50),
+            "p50_arrive_ts": p50,
+            "p90_arrive_ts": max(p90, p50),
+            "components": components,
+            "arrive_by_prob": cls.arrive_by_prob(components, float(arrive_by_ts)) if arrive_by_ts is not None else None,
+        }

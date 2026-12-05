@@ -66,7 +66,7 @@ struct StationIndex {
         }
         var stations: [String: Station] = [:]
         for (id, ms) in members {
-            let name = (names[id] ?? [:]).max { $0.value < $1.value }?.key ?? id
+            let name = (names[id] ?? [:]).max { $0.value != $1.value ? $0.value < $1.value : $0.key > $1.key }?.key ?? id
             stations[id] = Station(id: id, name: name, routes: Array(routes[id] ?? []).sorted(), members: ms)
         }
         self.stations = stations

@@ -50,8 +50,9 @@ from .storage.db import ARRIVAL_COLUMNS, DWELL_COLUMNS, ETA_SAMPLE_COLUMNS
 log = logging.getLogger("lake")
 
 VERSION = 1
-ARCHIVE, ACTION, MAC = "archive", "action", "mac"
-SOURCES = (ARCHIVE, ACTION, MAC)
+ARCHIVE, ACTION, MAC, CLOUD = "archive", "action", "mac", "cloud"
+SOURCES = (ARCHIVE, ACTION, MAC, CLOUD)
+COLLECTOR_SOURCES = (MAC, CLOUD, ACTION)
 ARCHIVE_FULL_DAY = 50_000            # archive rows that make a day "the archive's" for training (one convention per day)
 SERVICE_DAY_FULL = 100_000           # rows of a service day in its own local day before the service day counts as had
 SERVICE_DAY_SPILL = 1_000            # rows of a service day in the next local day (its trips past midnight)
@@ -254,12 +255,12 @@ class Lake:
 
     # ------------------------------------------------------------------ what the trainer reads
     def arrivals(self, day: date, prefer_archive: bool = True) -> pd.DataFrame:
-        """The day's arrivals in one convention: the archive's when it has the day, else the collectors' (Mac first)."""
+        """The day's arrivals in one convention: the archive's when it has the day, else the collectors' (Mac, Cloud, Action)."""
         if prefer_archive:
             a = self.read("arrivals", day, ARCHIVE)
             if a is not None and len(a) > ARCHIVE_FULL_DAY:
                 return a.drop_duplicates(["trip_key", "stop_id"], keep="first").reset_index(drop=True)
-        frames = [f for f in (self.read("arrivals", day, MAC), self.read("arrivals", day, ACTION)) if f is not None and len(f)]
+        frames = [f for s in COLLECTOR_SOURCES if (f := self.read("arrivals", day, s)) is not None and len(f)]
         if not frames:
             return pd.DataFrame(columns=ARRIVAL_COLUMNS)
         return pd.concat(frames, ignore_index=True).drop_duplicates(["trip_key", "stop_id"], keep="first").reset_index(drop=True)
@@ -268,26 +269,23 @@ class Lake:
         a = self.partition("arrivals", day, ARCHIVE)
         if a.exists() and _rows_in(a) > ARCHIVE_FULL_DAY:
             return ARCHIVE
-        return "collector" if any(self.partition("arrivals", day, s).exists() for s in (MAC, ACTION)) else "none"
+        return "collector" if any(self.partition("arrivals", day, s).exists() for s in COLLECTOR_SOURCES) else "none"
 
     def eta_samples(self, start: date | None = None, end: date | None = None) -> pd.DataFrame:
-        return self.read_range("eta_samples", start, end, (MAC, ACTION))
+        return self.read_range("eta_samples", start, end, COLLECTOR_SOURCES)
 
     def dwells(self, start: date | None = None, end: date | None = None) -> pd.DataFrame:
-        return self.read_range("dwells", start, end, (MAC, ACTION))
+        return self.read_range("dwells", start, end, COLLECTOR_SOURCES)
 
     def holds(self, start: date | None = None, end: date | None = None, hold_sec: float = HOLD_SEC) -> pd.DataFrame:
-        """Stops of ``hold_sec`` or longer: continuous Mac holds first, then the branch's hold log and Action dwells."""
-        mac_d = self.read_range("dwells", start, end, (MAC,))
-        if len(mac_d):
-            mac_d = mac_d[mac_d["dwell_sec"] >= hold_sec]
-        act_h = self.read_range("holds", start, end, (ACTION,))
-        if len(act_h):
-            act_h = act_h[act_h["dwell_sec"] >= hold_sec]
-        act_d = self.read_range("dwells", start, end, (ACTION,))
-        if len(act_d):
-            act_d = act_d[act_d["dwell_sec"] >= hold_sec]
-        frames = [f for f in (mac_d, act_h, act_d) if len(f)]
+        """Stops of ``hold_sec`` or longer: continuous Mac holds first, then Cloud holds/dwells, then Action holds/dwells."""
+        frames = []
+        for table, src in (("dwells", MAC), ("holds", CLOUD), ("dwells", CLOUD), ("holds", ACTION), ("dwells", ACTION)):
+            df = self.read_range(table, start, end, (src,))
+            if len(df):
+                df = df[df["dwell_sec"] >= hold_sec]
+                if len(df):
+                    frames.append(df)
         if not frames:
             return pd.DataFrame(columns=DWELL_COLUMNS)
         return pd.concat(frames, ignore_index=True).drop_duplicates(["trip_key", "stop_id"], keep="first").reset_index(drop=True)
@@ -319,15 +317,15 @@ class Lake:
         return df.reset_index(drop=True)
 
     # ------------------------------------------------------------------ sync: the branch
-    def sync_tree(self, tree, fetch: bool = True) -> dict:
-        """Ingest every new or changed file of a data-branch tree; unchanged blobs are skipped."""
+    def sync_tree(self, tree, fetch: bool = True, source: str = ACTION) -> dict:
+        """Ingest every new or changed file of a data-branch or cloud-mirror tree; unchanged blobs are skipped."""
         if fetch:
             try:
                 tree.fetch()
             except Exception as exc:
                 log.warning("fetch failed (%s); using what is there", exc)
         files = tree.files()
-        seen = self.manifest["branch"]
+        seen = self.manifest["branch"] if source == ACTION else self.manifest.setdefault(f"tree_{source}", {})
         report = {"files": 0, "rows": 0, "skipped": 0, "tables": {}}
         for path in sorted(files):
             blob, size = files[path]
@@ -338,7 +336,7 @@ class Lake:
             name = path.rsplit("/", 1)[-1]
             try:
                 if top in BRANCH_DAY_DIRS and name.endswith(".csv.gz") and name[:4].isdigit():
-                    n = self._ingest_branch_day(BRANCH_DAY_DIRS[top], top, name[:10], tree.read(blob))
+                    n = self._ingest_branch_day(BRANCH_DAY_DIRS[top], top, name[:10], tree.read(blob), source=source)
                     report["rows"] += n
                     report["tables"][BRANCH_DAY_DIRS[top]] = report["tables"].get(BRANCH_DAY_DIRS[top], 0) + 1
                 elif top == "alerts" and name.endswith(".json.gz"):
@@ -363,7 +361,7 @@ class Lake:
         self.save_manifest()
         return report
 
-    def _ingest_branch_day(self, table: str, top: str, day: str, data: bytes) -> int:
+    def _ingest_branch_day(self, table: str, top: str, day: str, data: bytes, source: str = ACTION) -> int:
         strings = TABLES[table][3]
         df = pd.read_csv(io.BytesIO(data), compression="gzip", low_memory=False, dtype={c: str for c in strings})
         n = 0
@@ -376,9 +374,9 @@ class Lake:
                 self._clear_archive_errors(day, arch)
             rest = df[src != subwaydata.SOURCE]
             if len(rest):
-                n += self.write("arrivals", day, ACTION, rest)
+                n += self.write("arrivals", day, source, rest)
         else:
-            n += self.write(table, day, ACTION, df)
+            n += self.write(table, day, source, df)
         return n
 
     def _clear_archive_errors(self, day: str, arch: pd.DataFrame) -> None:
@@ -593,10 +591,17 @@ class Lake:
         lines.append(f"  alerts: {cov['alert_files']} day files" + (" + the store's" if (self.root / 'alerts' / 'mac.parquet').exists() else "") + f"; context: {len(cov['context'])} tables")
         recent = sorted(cov["arrival_days"])[-days:]
         if recent:
-            lines.append(f"  {'day':<12}{'archive':>9}{'action':>9}{'mac':>9}   training convention")
-            for d in recent:
-                r = cov["arrival_days"][d]
-                lines.append(f"  {d:<12}{r.get(ARCHIVE, 0):>9,}{r.get(ACTION, 0):>9,}{r.get(MAC, 0):>9,}   {self.arrival_source(date.fromisoformat(d))}")
+            has_cloud = any(CLOUD in cov["arrival_days"][d] for d in recent)
+            if has_cloud:
+                lines.append(f"  {'day':<12}{'archive':>9}{'cloud':>9}{'action':>9}{'mac':>9}   training convention")
+                for d in recent:
+                    r = cov["arrival_days"][d]
+                    lines.append(f"  {d:<12}{r.get(ARCHIVE, 0):>9,}{r.get(CLOUD, 0):>9,}{r.get(ACTION, 0):>9,}{r.get(MAC, 0):>9,}   {self.arrival_source(date.fromisoformat(d))}")
+            else:
+                lines.append(f"  {'day':<12}{'archive':>9}{'action':>9}{'mac':>9}   training convention")
+                for d in recent:
+                    r = cov["arrival_days"][d]
+                    lines.append(f"  {d:<12}{r.get(ARCHIVE, 0):>9,}{r.get(ACTION, 0):>9,}{r.get(MAC, 0):>9,}   {self.arrival_source(date.fromisoformat(d))}")
         return "\n".join(lines)
 
     # ------------------------------------------------------------------ queries

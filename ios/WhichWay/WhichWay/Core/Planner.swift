@@ -313,3 +313,219 @@ func nyHour(_ ts: Double) -> Int {
     cal.timeZone = TimeZone(identifier: "America/New_York") ?? .current
     return cal.component(.hour, from: Date(timeIntervalSince1970: ts))
 }
+
+// MARK: - Exact Joint Bimodal Transfer-Catch Risk
+
+/// Asymmetric arrival window `(p10, p50, p90)` modeled as a continuous two-piece normal anchored at median `p50`
+/// (exact 10th, 50th, and 90th percentiles, respecting right-skewed subway delay tails).
+struct LegWindow: Equatable {
+    var p10: Double
+    var p50: Double
+    var p90: Double
+
+    init(p10: Double, p50: Double, p90: Double) {
+        self.p50 = p50
+        self.p10 = min(p10, p50)
+        self.p90 = max(p90, p50)
+    }
+
+    /// Lower half-scale sigma_minus = (p50 - p10) / z_0.9.
+    var sigmaMinus: Double { max(0.0, (p50 - p10) / TransferRisk.z90) }
+    /// Upper half-scale sigma_plus = (p90 - p50) / z_0.9.
+    var sigmaPlus: Double { max(0.0, (p90 - p50) / TransferRisk.z90) }
+
+    /// Closed-form exact mean of the two-piece normal: `p50 + (sigmaPlus - sigmaMinus) / sqrt(2*pi)`.
+    var mean: Double { p50 + (sigmaPlus - sigmaMinus) / TransferRisk.sqrt2Pi }
+
+    /// Exact CDF `P(X <= x)` with optional extra Gaussian std `extraStd` combined in quadrature.
+    func cdf(_ x: Double, extraStd: Double = 0.0) -> Double {
+        let baseSigma = x <= p50 ? sigmaMinus : sigmaPlus
+        let sigma = (baseSigma * baseSigma + extraStd * extraStd).squareRoot()
+        if sigma <= 1e-9 { return x < p50 ? 0.0 : 1.0 }
+        return TransferRisk.normalCDF((x - p50) / sigma)
+    }
+
+    func shifted(by delta: Double) -> LegWindow {
+        LegWindow(p10: p10 + delta, p50: p50 + delta, p90: p90 + delta)
+    }
+}
+
+/// One candidate connecting train on the second leg at the transfer platform.
+struct ConnectionOption: Equatable {
+    var id: String
+    var route: String
+    var boardTs: Double
+    var boardStdSec: Double = 0.0
+    var arrive: LegWindow
+
+    init(id: String, route: String, boardTs: Double, boardStdSec: Double = 0.0, arrive: LegWindow) {
+        self.id = id
+        self.route = route
+        self.boardTs = boardTs
+        self.boardStdSec = max(0.0, boardStdSec)
+        self.arrive = arrive
+    }
+}
+
+/// One weighted component of the bimodal / multi-modal final arrival mixture.
+struct ArrivalMixtureComponent: Equatable {
+    var prob: Double
+    var arrive: LegWindow
+}
+
+/// Exact analytical transfer-catch distribution and bimodal arrival summary.
+struct TransferRiskResult: Equatable {
+    /// Catch probability `P(catch T2^(m) | T1)` for each candidate connection in ascending departure order.
+    var catchProbabilities: [Double]
+    /// Probability of catching the earliest listed candidate (`catchProbabilities.first ?? 0`).
+    var catchFirstProb: Double
+    /// Residual probability of missing all listed candidate trains (covered by the fallback-headway mode in `components`).
+    var missAllProb: Double
+    /// Exact bimodal / multi-modal expected final arrival timestamp `E[A]`.
+    var expectedArriveTs: Double
+    /// Exact mixture 10th percentile `Q_0.1(A)`.
+    var p10ArriveTs: Double
+    /// Exact mixture median `Q_0.5(A)`.
+    var p50ArriveTs: Double
+    /// Exact mixture 90th percentile `Q_0.9(A)`.
+    var p90ArriveTs: Double
+    /// Normalized mixture components (probabilities sum to 1) used for `arriveByProb(_:)`.
+    var components: [ArrivalMixtureComponent]
+
+    /// Exact arrive-by probability `P(A <= deadlineTs)` under the joint bimodal mixture.
+    func arriveByProb(_ deadlineTs: Double) -> Double {
+        var p = 0.0
+        for c in components where c.prob > 0 {
+            p += c.prob * c.arrive.cdf(deadlineTs)
+        }
+        return min(max(p, 0.0), 1.0)
+    }
+}
+
+/// Exact joint bimodal transfer-catch and arrival-distribution utility.
+/// Mirrors `TransferRisk` in `mta_delay_insights/realtime/journey.py`.
+enum TransferRisk {
+    /// Standard normal 90th percentile quantile `Phi^{-1}(0.9)`.
+    static let z90 = 1.2815515655446004
+    static let sqrt2Pi = 2.5066282746310002
+    static let defaultFallbackHeadwaySec = 480.0
+
+    static func normalCDF(_ x: Double) -> Double {
+        0.5 * (1.0 + erf(x / 2.0.squareRoot()))
+    }
+
+    /// Compute exact catch probabilities `P(catch T2^(m) | T1)`, bimodal `E[A]`, `Q_0.1/Q_0.5/Q_0.9(A)`,
+    /// and `P(A <= T*)` from asymmetric leg arrival distributions and personal walk time.
+    static func evaluate(
+        leg1Arrive: LegWindow,
+        walkSec: Double,
+        walkStdSec: Double = 0.0,
+        standingCatchSec: Double = 0.0,
+        connections: [ConnectionOption],
+        fallbackHeadwaySec: Double? = nil
+    ) -> TransferRiskResult? {
+        let sorted = connections.sorted { $0.boardTs < $1.boardTs }
+        guard !sorted.isEmpty else { return nil }
+        let ready = leg1Arrive.shifted(by: max(0.0, walkSec))
+        let wStd = max(0.0, walkStdSec)
+        let grace = max(0.0, standingCatchSec)
+
+        var probs: [Double] = []
+        var prevCum = 0.0
+        for c in sorted {
+            let deadline = c.boardTs + grace
+            let extraStd = (wStd * wStd + c.boardStdSec * c.boardStdSec).squareRoot()
+            let cum = max(prevCum, min(1.0, ready.cdf(deadline, extraStd: extraStd)))
+            probs.append(max(0.0, cum - prevCum))
+            prevCum = cum
+        }
+        let missAll = max(0.0, 1.0 - prevCum)
+
+        // Infer fallback headway from candidate spacing when not explicitly supplied.
+        let inferredHw: Double
+        if let hw = fallbackHeadwaySec, hw > 0 {
+            inferredHw = hw
+        } else if sorted.count >= 2 {
+            var gaps: [Double] = []
+            for i in 1..<sorted.count {
+                let g = sorted[i].boardTs - sorted[i - 1].boardTs
+                if g > 30 { gaps.append(g) }
+            }
+            gaps.sort()
+            inferredHw = gaps.isEmpty ? defaultFallbackHeadwaySec : gaps[gaps.count / 2]
+        } else {
+            inferredHw = defaultFallbackHeadwaySec
+        }
+
+        var components: [ArrivalMixtureComponent] = []
+        for (p, c) in zip(probs, sorted) where p > 0 {
+            components.append(ArrivalMixtureComponent(prob: p, arrive: c.arrive))
+        }
+        if missAll > 1e-12, let last = sorted.last {
+            components.append(ArrivalMixtureComponent(prob: missAll, arrive: last.arrive.shifted(by: inferredHw)))
+        }
+        // Normalize against tiny floating-point drift
+        let totalP = components.reduce(0.0) { $0 + $1.prob }
+        if totalP > 0 {
+            for i in components.indices { components[i].prob /= totalP }
+        }
+
+        let expected = components.reduce(0.0) { $0 + $1.prob * $1.arrive.mean }
+        let p10 = mixtureQuantile(components, q: 0.1)
+        let p50 = mixtureQuantile(components, q: 0.5)
+        let p90 = mixtureQuantile(components, q: 0.9)
+
+        return TransferRiskResult(
+            catchProbabilities: probs,
+            catchFirstProb: probs.first ?? 0.0,
+            missAllProb: missAll,
+            expectedArriveTs: expected,
+            p10ArriveTs: min(p10, p50),
+            p50ArriveTs: p50,
+            p90ArriveTs: max(p90, p50),
+            components: components
+        )
+    }
+
+    /// Convenience helper over live `TripCandidate`s and a `PathTransfer` (using `PersonalModel`'s walk time when passed).
+    static func evaluate(
+        leg1: TripCandidate,
+        transfer: PathTransfer,
+        connections: [TripCandidate],
+        walkSec: Double? = nil,
+        walkStdSec: Double = 0.0,
+        fallbackHeadwaySec: Double? = nil
+    ) -> TransferRiskResult? {
+        let l1 = LegWindow(p10: leg1.arriveLoTs ?? leg1.arriveTs, p50: leg1.arriveTs, p90: leg1.arriveHiTs ?? leg1.arriveTs)
+        let opts = connections.map { c in
+            let w = LegWindow(p10: c.arriveLoTs ?? c.arriveTs, p50: c.arriveTs, p90: c.arriveHiTs ?? c.arriveTs)
+            return ConnectionOption(id: c.id, route: c.train.route, boardTs: c.boardTs, arrive: w)
+        }
+        return evaluate(
+            leg1Arrive: l1,
+            walkSec: walkSec ?? transfer.plannedSec,
+            walkStdSec: walkStdSec,
+            standingCatchSec: transfer.acrossPlatform ? TransferTiming.standingCatchSec : 0.0,
+            connections: opts,
+            fallbackHeadwaySec: fallbackHeadwaySec
+        )
+    }
+
+    private static func mixtureQuantile(_ components: [ArrivalMixtureComponent], q: Double) -> Double {
+        guard !components.isEmpty else { return 0.0 }
+        var lo = Double.infinity
+        var hi = -Double.infinity
+        for c in components {
+            lo = min(lo, c.arrive.p10 - 6.0 * max(c.arrive.sigmaMinus, 30.0))
+            hi = max(hi, c.arrive.p90 + 6.0 * max(c.arrive.sigmaPlus, 30.0))
+        }
+        func cdf(_ x: Double) -> Double {
+            components.reduce(0.0) { $0 + $1.prob * $1.arrive.cdf(x) }
+        }
+        for _ in 0..<64 {
+            let mid = 0.5 * (lo + hi)
+            if cdf(mid) < q { lo = mid } else { hi = mid }
+        }
+        return 0.5 * (lo + hi)
+    }
+}

@@ -492,14 +492,31 @@ async function alerts(idx, _arg, tok) {
 }
 
 // ---------------------------------------------------------------- data / about
+function bundleFreshness(manifest, stBundle = null) {
+  if (!manifest && !stBundle) return null;
+  const builtTs = manifest && manifest.built_ts != null ? Number(manifest.built_ts) : null;
+  const ageDays = (stBundle && stBundle.age_days != null) ? Number(stBundle.age_days) : (builtTs != null ? Math.max(0, (Date.now() / 1000 - builtTs) / 86400) : null);
+  const status = (stBundle && stBundle.age_status) || (ageDays == null ? "unknown" : ageDays > 30 ? "stale" : ageDays > 21 ? "critical" : ageDays > 7 ? "warn" : "ok");
+  const version = (manifest && manifest.version) || (stBundle && stBundle.version) || "–";
+  const builtAt = (manifest && manifest.built_at) || (stBundle && stBundle.built_at) || null;
+  const span = manifest && manifest.lake && manifest.lake.span ? `${manifest.lake.span.first}..${manifest.lake.span.last}` : null;
+  const ageLabel = ageDays == null ? "age unknown" : ageDays < 1 ? `${(ageDays * 24).toFixed(0)} h old` : `${ageDays.toFixed(1)} d old`;
+  const statusText = status === "critical" ? "critical (>21d)" : status === "warn" ? "aging (>7d)" : status === "stale" ? "stale (>30d)" : status === "ok" ? "fresh" : status;
+  return { version, builtAt, ageDays, ageLabel, status, statusText, span, archiveDays: manifest && manifest.lake ? manifest.lake.archive_days : null };
+}
+
 async function dataPage(idx, _arg, tok) {
-  const st = await load("status.json");
+  const [st, manifest] = await Promise.all([load("status.json"), load("model_manifest.json").catch(() => null)]);
   if (isStale(tok)) return;
   h("h1", null, "Data pipeline and sources", app);
   h("p", "secondary", "A GitHub Actions job polls the MTA GTFS-Realtime feeds for the monitored platforms and their upstream stops, derives observed arrivals, pulls Open Data context, re-runs the analyses and publishes this site.", app);
   const tiles = h("div", "tiles", null, app);
   tile(tiles, "Observed arrivals", fmt.compact(st.arrivals_total)); tile(tiles, "Days with data", st.days_with_data); tile(tiles, "Pipeline runs logged", (st.runs || []).length);
   tile(tiles, "Static GTFS", st.gtfs?.feed_version || "–", st.gtfs ? `${st.gtfs.stations} stations · ${st.gtfs.routes} routes` : "");
+  const bf = bundleFreshness(manifest, st.bundle);
+  if (bf) {
+    tile(tiles, "Model bundle", bf.version, `${bf.ageLabel} · ${bf.statusText}${bf.span ? ` · lake ${bf.span}` : ""}`);
+  }
   const ds = st.datasets || {};
   if (Object.keys(ds).length) {
     const t2 = h("div", "tiles", null, app); t2.style.marginTop = ".6rem";
@@ -522,7 +539,7 @@ async function dataPage(idx, _arg, tok) {
   const sb = h("tbody", null, null, s); idx.sources.forEach(x => { const row = h("tr", null, null, sb); const c = h("td", "mono small", null, row); link(x.url, x.key, c); h("td", null, x.kind, row); h("td", null, x.title, row); h("td", "small", x.contributes, row); });
   h("h2", null, "Method in one paragraph", app);
   h("p", "secondary small", "Observed arrivals come from stops dropping off GTFS-Realtime trip updates. Each arrival is matched to the schedule (lateness, the trip's own scheduled headway). Per route and hour we compute gap, bunching, expected platform wait and the MTA-style additional platform time. The window is compared with the baseline using bootstrap confidence intervals, Mann-Whitney tests, Cliff's delta and a practical-magnitude threshold; a per-hour scan finds the hours that worsened. Attribution lenses then locate the origin (upstream vs. approach, run-time loss per segment) and the cause (alerts, run-time pattern, merge conflicts, terminal departures, missing trains, MTA incident categories, weather). Severity combines confidence, effect size and rider exposure; rider impact converts extra wait and lateness into passenger-hours using hourly ridership.", app);
-  link("https://github.com/bdrumm/whichway/blob/claude/train-delay-analysis-framework-auxzv1/docs/METHODOLOGY.md", "Full methodology", app);
+  link("https://github.com/bdrumm/whichway/blob/main/docs/METHODOLOGY.md", "Full methodology", app);
 }
 
 
@@ -999,7 +1016,9 @@ async function modelPage(idx, _arg, tok) {
   const root = app; root.replaceChildren();
   h("h1", null, "Arrival model: how good are the predictions?", root);
   let card;
+  const manifestPromise = load("model_manifest.json").catch(() => null);
   try { card = await load("models/arrival.card.json"); } catch (e) { if (isStale(tok)) return; h("div", "empty", "No model card yet (data/models/arrival.card.json).", root); return; }
+  const manifest = await manifestPromise;
   if (isStale(tok)) return;
   if (card.status !== "ok") { h("div", "empty", `Model not trained: ${card.status}${card.error ? ` (${card.error})` : ""}. Rows available: ${card.n_rows ?? "?"}; needed: ${card.min_rows ?? 500}. The hourly collection and the subwaydata.nyc backfill grow the training set.`, root); return; }
   const ev = card.evaluation || {};
@@ -1009,6 +1028,10 @@ async function modelPage(idx, _arg, tok) {
   tile(tiles, "vs the MTA countdown ETA", ev.mae_feed != null ? `${((1 - ev.mae_model_on_feed_rows / ev.mae_feed) * 100).toFixed(0)}% better` : "collecting", ev.mae_feed != null ? `feed ${secTxt(ev.mae_feed)} vs model ${secTxt(ev.mae_model_on_feed_rows)} on ${fmt.compact(ev.n_with_feed)} sampled rows` : "needs ETA samples at the monitored stops");
   tile(tiles, "80% range coverage", ev.coverage_p10_p90 != null ? `${(ev.coverage_p10_p90 * 100).toFixed(0)}%` : "–", `median band width ${secTxt(ev.range_width_median_sec)}${ev.range_scale ? ` · conformal scale ${ev.range_scale.toFixed(2)}` : ""}`);
   tile(tiles, "Training set", fmt.compact(card.n_train), `${fmt.compact(card.n_test)} held out · ${card.routes_seen ? card.routes_seen.length : "?"} routes · fitted ${card.trained_at ? dateTime(new Date(card.trained_at * 1000).toISOString()) : ""}`);
+  const bf = bundleFreshness(manifest);
+  if (bf) {
+    tile(tiles, "Model bundle", bf.version, `${bf.ageLabel} · ${bf.statusText}${bf.span ? ` · lake ${bf.span}` : ""}`);
+  }
   if ((ev.by_k || []).length) {
     h("h2", null, "Error by horizon (stops ahead)", root);
     const card1 = h("div", "card", null, root);
@@ -1269,9 +1292,10 @@ const stateColor = s => s === "holding" || s === "stalled" ? "var(--status-criti
 const mmss = s => { s = Math.max(0, Math.round(s)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
 const setTile = (t, value, delta) => { t.querySelector(".value").textContent = value; let d = t.querySelector(".delta"); if (!d) d = h("div", "delta", null, t); d.textContent = delta || ""; };
 const bullets = (routes, parent) => routes.forEach(r => routeBullet(r, parent));
-const kmh = v => v == null ? "" : `${v.toFixed(0)} km/h`;
+const KMH_TO_MPH = 0.621371;
+const mph = v => v == null ? "" : `${(v * KMH_TO_MPH).toFixed(0)} mph`;
 // what we can say about a train's speed: the last completed segment (exact, from feed timestamps) or the scheduled average on the current one
-const speedText = t => { if (t.last_run && t.last_run.speed_kmh) return `last segment ${kmh(t.last_run.speed_kmh)}${t.last_run.sched_speed_kmh ? ` (sched ${kmh(t.last_run.sched_speed_kmh)})` : ""}`; if (t.segment && t.segment.sched_speed_kmh) return `~${kmh(t.segment.sched_speed_kmh)} sched · ${(t.segment.dist_m / 1000).toFixed(1)} km segment`; return ""; };
+const speedText = t => { if (t.last_run && t.last_run.speed_kmh) return `last segment ${mph(t.last_run.speed_kmh)}${t.last_run.sched_speed_kmh ? ` (sched ${mph(t.last_run.sched_speed_kmh)})` : ""}`; if (t.segment && t.segment.sched_speed_kmh) return `~${mph(t.segment.sched_speed_kmh)} sched · ${(t.segment.dist_m / 1609.344).toFixed(1)} mi segment`; return ""; };
 
 // searchable dropdown: items [{id, label, search}], render(item, li) draws the row, onPick(item) on selection
 function combobox(parent, { placeholder, items, value, render, onPick, width = "280px" }) {
@@ -1443,18 +1467,18 @@ async function travelPage(idx, arg, tok) {
     const tracks = p.legs.map((l, li) => { const k = l.keys[0], line = schedule.lines[k], [fi, ti] = l.idx[k];
       const stops = line.stops.map((s, i) => ({ stop_id: s, name: line.names[i] })); const typical = stops.map((s, i) => { const v = typicalAt(k, i); return v == null ? null : Math.max(0, v); }); const hpd = stops.map(s => (holdMap.get(s.stop_id) || {}).per_day ?? null);
       // realized speed arriving at each stop (this hour when there are enough runs, else overall), against the scheduled average
-      const speed = stops.map((s, i) => { const sg = segKey(k, s.stop_id); if (!sg || !sg.dist_m) return null; const hr = sg.by_hour_run_sec && sg.by_hour_run_sec[parts.hour]; const run = hr || sg.median_run_sec; return run ? sg.dist_m / run * 3.6 : null; });
-      const schedSpeed = stops.map((s, i) => i > 0 && line.dist_m && line.dist_m[i - 1] && line.run_sec[i - 1] ? line.dist_m[i - 1] / line.run_sec[i - 1] * 3.6 : null);
+      const speed = stops.map((s, i) => { const sg = segKey(k, s.stop_id); if (!sg || !sg.dist_m) return null; const hr = sg.by_hour_run_sec && sg.by_hour_run_sec[parts.hour]; const run = hr || sg.median_run_sec; return run ? sg.dist_m / run * 2.236936 : null; });
+      const schedSpeed = stops.map((s, i) => i > 0 && line.dist_m && line.dist_m[i - 1] && line.run_sec[i - 1] ? line.dist_m[i - 1] / line.run_sec[i - 1] * 2.236936 : null);
       return { key: k, keys: l.keys, stops, fromIdx: fi, toIdx: ti, startIdx: Math.max(0, fi - (li === 0 ? 5 : 4)), endIdx: ti, route: l.routes[0], routesLabel: l.routes.join("/"), color: ROUTE_COLORS[l.routes[0]] || null,
         layersAll: [{ id: "typical", name: "typical +s", values: typical, max: Math.max(30, ...typical.map(v => v || 0)), color: "var(--series-1)", format: v => `+${v.toFixed(0)}` }, { id: "holds", name: "holds/day", values: hpd, max: Math.max(1, ...hpd.map(v => v || 0)), color: "var(--status-warning)", format: v => v.toFixed(1) },
-          { id: "speed", name: "km/h", values: speed.some(v => v != null) ? speed : schedSpeed, max: Math.max(40, ...schedSpeed.map(v => v || 0)), color: speed.some(v => v != null) ? "var(--series-3)" : "var(--de-emphasis)", format: v => v.toFixed(0) }] }; });
+          { id: "speed", name: "mph", values: speed.some(v => v != null) ? speed : schedSpeed, max: Math.max(25, ...schedSpeed.map(v => v || 0)), color: speed.some(v => v != null) ? "var(--series-3)" : "var(--de-emphasis)", format: v => v.toFixed(0) }] }; });
     state.tracks = tracks;
     const targets = new Set((idx.targets || []).map(t => t.stop_id));
     const draw = () => { if (state.diagram) state.diagram.root.remove();
       tracks.forEach(t => { t.layers = t.layersAll.filter(L => layerOn[L.id]); });
       state.diagram = trackDiagram(card, { tracks, targets, link: p.transfer ? { from: [0, tracks[0].toIdx], to: [1, tracks[1].fromIdx], label: `walk ${minTxt(p.transfer.walk_sec)}` } : null });
       legend.remove(); card.append(legend); tickDiagram(); };
-    [["typical", "typical +s"], ["holds", "holds/day"], ["speed", segs && segs.n ? "km/h (measured)" : "km/h (scheduled)"]].forEach(([id, name]) => { const lab = h("label", null, null, layerBox); const cb = h("input", null, null, lab); cb.type = "checkbox"; cb.checked = layerOn[id]; lab.append(` ${name}`); cb.addEventListener("change", () => { layerOn[id] = cb.checked; draw(); }); });
+    [["typical", "typical +s"], ["holds", "holds/day"], ["speed", segs && segs.n ? "mph (measured)" : "mph (scheduled)"]].forEach(([id, name]) => { const lab = h("label", null, null, layerBox); const cb = h("input", null, null, lab); cb.type = "checkbox"; cb.checked = layerOn[id]; lab.append(` ${name}`); cb.addEventListener("change", () => { layerOn[id] = cb.checked; draw(); }); });
     const legend = h("div", "tiny muted", `Left to right in the direction of travel. Markers carry the line and glide between 30-second polls along the scheduled running time: green moving, amber stopped, red holding or stalled, grey no position; the ringed markers are the trains of the recommended itinerary (black ring: your first train, purple: the connection). ◎ monitored platform. Bars under the stops: typical time lost arriving there at this hour, holds per day, and the speed on the segment arriving there (${segs && segs.n ? "measured from feed timestamps and track distances, this hour where there are enough runs" : "scheduled average from track distances; measured speeds appear once the collector has logged runs"}). The feeds carry no GPS: a train's speed on its current segment is only known once it arrives, so the label shows its last completed segment.`, card);
     draw();
     const tblCard = h("div", "card", null, detail); const tblHead = h("div", "row between", null, tblCard); h("strong", null, "Your next itineraries on this path", tblHead); state.tblAge = h("span", "small secondary", "", tblHead); state.tblBody = h("div", null, null, tblCard);
@@ -1465,7 +1489,7 @@ async function travelPage(idx, arg, tok) {
       const hw = []; for (let i = fi; i <= ti; i++) { const hx = holdMap.get(line.stops[i]); if (hx) hw.push([hx.per_day, i, hx]); } hw.sort((a, b) => b[0] - a[0]);
       if (hw[0]) h("li", null, `${l.routes.join("/")}: trains get held most at ${line.names[hw[0][1]]} (${hw[0][2].per_day.toFixed(1)} holds/day, median ${(hw[0][2].median_sec / 60).toFixed(1)} min${hw[0][2].worst_hours && hw[0][2].worst_hours.length ? `, mostly around ${hw[0][2].worst_hours.map(x => `${String(x).padStart(2, "0")}:00`).join(", ")}` : ""}).`, ul);
       const slow = []; for (let i = fi + 1; i <= ti; i++) { const sg = segKey(k, line.stops[i]); if (sg && sg.ratio && sg.consecutive) slow.push(sg); } slow.sort((a, b) => b.ratio - a.ratio);
-      if (slow[0] && slow[0].ratio >= 1.15) h("li", null, `${l.routes[0]}: the slowest measured segment is ${slow[0].from_name} → ${slow[0].to_name}, ${kmh(slow[0].speed_kmh)} against a scheduled ${kmh(slow[0].sched_speed_kmh)} (${((slow[0].ratio - 1) * 100).toFixed(0)}% longer than planned over ${slow[0].n} runs).`, ul);
+      if (slow[0] && slow[0].ratio >= 1.15) h("li", null, `${l.routes[0]}: the slowest measured segment is ${slow[0].from_name} → ${slow[0].to_name}, ${mph(slow[0].speed_kmh)} against a scheduled ${mph(slow[0].sched_speed_kmh)} (${((slow[0].ratio - 1) * 100).toFixed(0)}% longer than planned over ${slow[0].n} runs).`, ul);
       else if (slow.length) h("li", null, `${l.routes[0]}: measured running times on this stretch are within ${((Math.max(...slow.map(x => x.ratio)) - 1) * 100).toFixed(0)}% of schedule (${slow.reduce((a, x) => a + x.n, 0)} runs).`, ul);
       l.alerts.slice(0, 2).forEach(al => h("li", null, `Alert on the ${(al.routes || []).join("/")}: ${al.header}`, ul));
       const sim = live && (live.simulation || []).find(e => `${e.route}_${e.direction}` === k); if (sim && sim.scenarios.baseline.worst_gap) { const wg = sim.scenarios.baseline.worst_gap; const nm = (sim.scenarios.baseline.stops.find(s => s.stop_id === wg.stop_id) || {}).name || wg.stop_id; h("li", null, `${l.routes[0]}: the forward simulation projects the largest gap at ${nm} (${(wg.gap_sec / 60).toFixed(0)} min around ${hhmm(wg.at_ts)})${sim.disturbed && sim.scenarios.hold_persists ? `; if the current hold persists 10 more minutes ${sim.scenarios.hold_persists.n_knock_on} trains are held back` : ""}.`, ul); }
@@ -1492,7 +1516,7 @@ async function travelPage(idx, arg, tok) {
     state.tracks.forEach((track, li) => { for (const k of track.keys) { const lb = state.boards[k]; if (!lb) continue; const route = k.split("_")[0];
       for (const t of lb.trains) { const p = progressOnTrack(t, k, track, age); if (!p) continue; const late = t.effective_lateness_sec ?? t.lateness_sec; const mine = best && best.legs[li] && best.legs[li].trip_id === t.trip_id;
         out.push({ id: t.trip_id, track: li, idx: p.idx, state: p.state, route, color: stateColor(p.state), emphasis: mine ? (li === 0 ? "origin" : "connection") : null,
-          label: `${(t.train_id || t.trip_id).trim().replace(/\s+/g, " ").slice(0, 16)}${mine ? (li === 0 ? " · yours" : " · connection") : ""}`, sub: `${late == null ? "" : lateTxt(late)}${p.state === "holding" ? ` · held ${mmss(p.since)}` : p.state === "stalled" ? ` · stalled ${mmss(p.since)}` : ""}${t.last_run && t.last_run.speed_kmh ? ` · ${kmh(t.last_run.speed_kmh)}` : t.segment && t.segment.sched_speed_kmh && p.state === "moving" ? ` · ~${kmh(t.segment.sched_speed_kmh)}` : ""}` }); } } });
+          label: `${(t.train_id || t.trip_id).trim().replace(/\s+/g, " ").slice(0, 16)}${mine ? (li === 0 ? " · yours" : " · connection") : ""}`, sub: `${late == null ? "" : lateTxt(late)}${p.state === "holding" ? ` · held ${mmss(p.since)}` : p.state === "stalled" ? ` · stalled ${mmss(p.since)}` : ""}${t.last_run && t.last_run.speed_kmh ? ` · ${mph(t.last_run.speed_kmh)}` : t.segment && t.segment.sched_speed_kmh && p.state === "moving" ? ` · ~${mph(t.segment.sched_speed_kmh)}` : ""}` }); } } });
     state.diagram.update(out);
   }
   function tickTiles() {

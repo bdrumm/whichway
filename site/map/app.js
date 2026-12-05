@@ -1,4 +1,4 @@
-// Whichway Atlas: every train in the network live on a map, with line insights (left), the insights feed,
+// WhichWay Atlas: every train in the network live on a map, with line insights (left), the insights feed,
 // a trip planner, station boards and the system research (right), and a timeline to replay the day.
 import { fmt, stringline, heatmap, lineChart, barChart } from "../charts.js";
 import { enumeratePaths, pathTrips, predictBoard } from "../rt-client.js";
@@ -393,7 +393,7 @@ function trainCard(box) {
   const s3 = h("div", "stat3", null, box);
   const cell = (l, v, cls) => { const d = h("div", null, null, s3); h("div", "l", l, d); h("div", `v ${cls || ""}`, v, d); };
   cell("vs schedule", t.kind === "scheduled" ? "–" : t.late == null ? "n/a" : Math.abs(t.late) < 45 ? "on time" : `${t.late > 0 ? "+" : "−"}${Math.round(Math.abs(t.late) / 60)} min`, lateClass(t.late));
-  const lr = t.last_run; cell("Last run", lr && lr.speed_kmh ? `${Math.round(lr.speed_kmh)} km/h` : t.segment && t.segment.sched_speed_kmh ? `${Math.round(t.segment.sched_speed_kmh)} km/h sched` : "–");
+  const lr = t.last_run; cell("Last run", lr && lr.speed_kmh ? `${Math.round(lr.speed_kmh * 0.621371)} mph` : t.segment && t.segment.sched_speed_kmh ? `${Math.round(t.segment.sched_speed_kmh * 0.621371)} mph sched` : "–");
   cell("Next stop", t.eta_ts ? `${Math.max(0, Math.round((t.eta_ts - now) / 60))} min` : "–");
   if (t.corroboration === "feed_optimistic") h("div", "note", "The MTA countdown is ahead of where this train actually is: expect it later than the countdown says.", box);
   if (t.track_changed) h("div", "note info", "Running on a different track than scheduled at the next stop.", box);
@@ -810,7 +810,7 @@ function renderSystem(body) {
     const cats = [], vals = [];
     if (lm.mae_schedule != null) { cats.push("Timetable"); vals.push(lm.mae_schedule); }
     if (lm.mae_feed != null) { cats.push("MTA clock"); vals.push(lm.mae_feed); }
-    cats.push("Whichway"); vals.push(lm.mae_model);
+    cats.push("WhichWay"); vals.push(lm.mae_model);
     barChart(s, { title: "Mean error in seconds (lower is better)", categories: cats, series: [{ name: "error", values: vals }], height: 170, format: v => `${Math.round(v)} s` });
   }
   const cl = D.climatology;

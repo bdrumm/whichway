@@ -375,3 +375,25 @@ def test_lateness_carry_trip_subsampling_huber_recenter_and_max_k_20():
     assert slope == pytest.approx(1.5)
     assert abs(float(np.median(d - (slope * u + intercept)))) < 1e-6
     assert p10_off < 0 < p90_off and resid_std >= 15.0
+
+
+def test_compact_gbdt_golden_fixture_matches_python():
+    from pathlib import Path
+    from mta_delay_insights.models.arrival import eval_compact_gbdt
+
+    fixture_path = Path(__file__).resolve().parents[1] / "ios" / "WhichWayCore" / "Tests" / "WhichWayCoreTests" / "Fixtures" / "compact_gbdt_fixture.json"
+    doc = json.loads(fixture_path.read_text())
+    model, cases = doc["model"], doc["cases"]
+    assert len(model["trees"]) >= 1 and len(cases) >= 6
+    for c in cases:
+        got = eval_compact_gbdt(model, c["features"])
+        exp = c["expected"]
+        assert got["p10"] <= got["p50"] <= got["p90"]
+        for q in ("p10", "p50", "p90"):
+            assert got[q] == pytest.approx(exp[q], abs=1e-4), f"{c['name']} {q}"
+    # DataFrame batch evaluation matches single-dict evaluation identically
+    df = pd.DataFrame([c["features"] for c in cases])
+    batch = eval_compact_gbdt(model, df)
+    for idx, c in enumerate(cases):
+        for q in ("p10", "p50", "p90"):
+            assert float(batch.iloc[idx][q]) == pytest.approx(c["expected"][q], abs=1e-4)

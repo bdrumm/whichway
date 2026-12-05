@@ -65,16 +65,44 @@ jobs:
         run: python -m pipeline.context
       - name: Commit data branch
         run: pipeline/data_branch.sh commit
-      - name: Build site
-        run: python -m pipeline.build_site --out _site
-      - name: Install the model bundle trained on the Mac (models branch), when fresh
+      - name: Check out model bundle (models branch)
         run: |
           if git ls-remote --exit-code --heads origin models >/dev/null 2>&1; then
             git fetch origin models --depth 1 && git worktree add models-branch origin/models
-            python -m pipeline.bundle install --bundle models-branch --site _site/data --max-age-days 30
           else
-            echo "no models branch yet: the build's own tables are published"
+            echo "no models branch yet: the build's own tables will be published"
           fi
+      - name: Build site
+        run: |
+          if [ -f models-branch/model_manifest.json ]; then
+            python -m pipeline.build_site --out _site --bundle-dir models-branch
+          else
+            python -m pipeline.build_site --out _site
+          fi
+      - name: Check model bundle freshness (warn > 7d, critical > 21d)
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          st = json.loads(Path("_site/data/status.json").read_text())
+          b = st.get("bundle") or {}
+          if not b:
+              print("::warning::No model bundle checked (models branch absent); site uses local short-window tables")
+          elif not b.get("installed"):
+              reason = b.get("reason") or "unknown"
+              fails = "; ".join(b.get("failures") or [])
+              print(f"::warning::Model bundle NOT installed ({reason}{': ' + fails if fails else ''}); site uses local fallback tables")
+          else:
+              age = b.get("age_days")
+              status = b.get("age_status") or "ok"
+              ver = b.get("version")
+              if status == "critical":
+                  print(f"::error::Model bundle {ver} is CRITICAL ({age} days old; >21d threshold, expires at 30d). Run make nightly on the Mac.")
+              elif status == "warn":
+                  print(f"::warning::Model bundle {ver} is aging ({age} days old; >7d warn threshold). Refresh from the Mac soon.")
+              else:
+                  print(f"Model bundle {ver} installed cleanly ({age} days old, status={status})")
+          PY
       - name: Commit training export
         run: pipeline/data_branch.sh commit
       # Publishing path 1: the gh-pages branch (works with Pages source "Deploy from a branch").

@@ -110,8 +110,11 @@ export function barChart(container, { title, subtitle, categories, series, stack
       const r = el("rect", { x, y: yTop, width: barW, height: h, fill: color, class: "bar", rx: stacked && acc !== v + (acc - v) ? 0 : 4 }, f.svg);
       if (!stacked || j === k - 1) r.setAttribute("rx", "4"); else r.setAttribute("rx", "0");
       const hit = el("rect", { x: x - 2, y: Math.min(yTop, m.t), width: barW + 4, height: H + 4, class: "hit" }, f.svg);
-      hit.addEventListener("pointermove", ev => f.showTip(ev.clientX, ev.clientY, c, series.map((ss, jj) => [ss.name, format(ss.values[i]), ss.color || seriesColor(jj)])));
+      const onTip = ev => f.showTip(ev.clientX, ev.clientY, c, series.map((ss, jj) => [ss.name, format(ss.values[i]), ss.color || seriesColor(jj)]));
+      hit.addEventListener("pointermove", onTip);
+      hit.addEventListener("pointerdown", onTip);
       hit.addEventListener("pointerleave", () => f.hideTip());
+      hit.addEventListener("pointercancel", () => f.hideTip());
     });
     if (i % labelEvery === 0) el("text", { x: x0, y: height - m.b + 16, "text-anchor": "middle", class: "axis-text" }, f.svg).textContent = c;
   });
@@ -148,13 +151,16 @@ export function lineChart(container, { title, subtitle, x, series, format = fmt.
   });
   const cross = el("line", { y1: m.t, y2: m.t + H, class: "crosshair", style: "display:none" }, f.svg);
   const hit = el("rect", { x: m.l, y: m.t, width: W, height: H, class: "hit" }, f.svg);
-  hit.addEventListener("pointermove", ev => {
+  const onCross = ev => {
     const box = f.svg.getBoundingClientRect(), px = (ev.clientX - box.left) * (f.width / box.width);
     const i = Math.max(0, Math.min(n - 1, Math.round(((px - m.l) / W) * (n - 1))));
     cross.setAttribute("x1", xp(i)); cross.setAttribute("x2", xp(i)); cross.style.display = "";
     f.showTip(ev.clientX, ev.clientY, x[i], series.map((s, j) => [s.name, format(s.values[i]), s.color || seriesColor(j)]));
-  });
+  };
+  hit.addEventListener("pointermove", onCross);
+  hit.addEventListener("pointerdown", onCross);
   hit.addEventListener("pointerleave", () => { cross.style.display = "none"; f.hideTip(); });
+  hit.addEventListener("pointercancel", () => { cross.style.display = "none"; f.hideTip(); });
   f.table(["", ...series.map(s => s.name)], x.map((lab, i) => [lab, ...series.map(s => format(s.values[i]))]));
   return f.root;
 }
@@ -172,8 +178,11 @@ export function heatmap(container, { title, subtitle, rows, cols, values, format
       const v = values[ri][ci];
       const color = v == null ? cssVar("--grid") : ramp[Math.min(6, Math.floor((v / vmax) * 6.999))];
       const rect = el("rect", { x: m.l + ci * cw + 1, y: m.t + ri * cellH + 1, width: Math.max(1, cw - 2), height: cellH - 2, fill: color, class: "cell", rx: 2 }, f.svg);
-      rect.addEventListener("pointermove", ev => f.showTip(ev.clientX, ev.clientY, `${r} · ${c}`, [["value", v == null ? "no data" : format(v)]]));
+      const onCell = ev => f.showTip(ev.clientX, ev.clientY, `${r} · ${c}`, [["value", v == null ? "no data" : format(v)]]);
+      rect.addEventListener("pointermove", onCell);
+      rect.addEventListener("pointerdown", onCell);
       rect.addEventListener("pointerleave", () => f.hideTip());
+      rect.addEventListener("pointercancel", () => f.hideTip());
     });
   });
   cols.forEach((c, ci) => { if (ci % colLabelEvery === 0) el("text", { x: m.l + ci * cw + cw / 2, y: height - 8, "text-anchor": "middle", class: "axis-text" }, f.svg).textContent = c; });
@@ -235,14 +244,18 @@ export function stringline(container, { title, subtitle, legs, now, horizonSec =
     const late = tr.lateness_sec == null ? "–" : `${tr.lateness_sec >= 0 ? "+" : "−"}${Math.abs(tr.lateness_sec / 60).toFixed(0)} min`;
     if (kind !== "sched") {
       const kindName = kind === "actual" ? "observed" : kind === "sim" ? "simulated" : kind === "sim-hold" ? "if the hold persists" : kind === "live-hold" ? "held / stalled" : "projected";
-      hit.addEventListener("pointermove", ev => { pathEl.setAttribute("stroke-width", "4"); f.showTip(ev.clientX, ev.clientY, `${tr.route_id || ""} ${kindName} ${tr.train_id || tr.trip_id}`, [["lateness", late], ["stops", String(pts.length)]]); });
-      hit.addEventListener("pointerleave", () => { pathEl.setAttribute("stroke-width", hi ? "3" : String(baseW)); f.hideTip(); });
+      const onTrain = ev => { pathEl.setAttribute("stroke-width", "4"); f.showTip(ev.clientX, ev.clientY, `${tr.route_id || ""} ${kindName} ${tr.train_id || tr.trip_id}`, [["lateness", late], ["stops", String(pts.length)]]); };
+      const offTrain = () => { pathEl.setAttribute("stroke-width", hi ? "3" : String(baseW)); f.hideTip(); };
+      hit.addEventListener("pointermove", onTrain);
+      hit.addEventListener("pointerdown", onTrain);
+      hit.addEventListener("pointerleave", offTrain);
+      hit.addEventListener("pointercancel", offTrain);
       rows.push([`${tr.route_id || ""} ${tr.train_id || tr.trip_id}`, kindName, late, String(pts.length)]);
     }
   }));
   markers.forEach(mk => { if (mk.ts < t0 || mk.ts > t1) return;
     const c = el("circle", { cx: xp(mk.ts), cy: yp(gIndex(mk.leg || 0, mk.stop)), r: mk.r || 4.5, fill: mk.color || cssVar("--text-primary"), stroke: cssVar("--surface-1"), "stroke-width": 1.5 }, f.svg);
-    if (mk.label) { c.addEventListener("pointermove", ev => f.showTip(ev.clientX, ev.clientY, mk.label, mk.rows || [])); c.addEventListener("pointerleave", () => f.hideTip()); } });
+    if (mk.label) { const onMk = ev => f.showTip(ev.clientX, ev.clientY, mk.label, mk.rows || []); c.addEventListener("pointermove", onMk); c.addEventListener("pointerdown", onMk); c.addEventListener("pointerleave", () => f.hideTip()); c.addEventListener("pointercancel", () => f.hideTip()); } });
   if (path.length >= 2) {
     const d = path.map(([li, si, ts], i) => `${i ? "L" : "M"}${xp(ts).toFixed(1)},${yp(gIndex(li, si)).toFixed(1)}`).join(" ");
     el("path", { d, fill: "none", stroke: cssVar("--series-8"), "stroke-width": 2.5, "stroke-dasharray": "6 4", "stroke-linejoin": "round" }, f.svg);

@@ -122,4 +122,28 @@ final class PredictorTests: XCTestCase {
         XCTAssertEqual(feed.vehicles.first?.status, "IN_TRANSIT_TO")
         XCTAssertEqual(tripStem("010000_6..N01R"), "010000_6..N")
     }
+
+    func testCompactGBDTGoldenFixtureMatchesPython() throws {
+        struct GBDTCase: Decodable {
+            var name: String
+            var features: [String: Double?]
+            var expected: [String: Double]
+        }
+        struct GBDTFixture: Decodable {
+            var model: CompactGBDT
+            var cases: [GBDTCase]
+        }
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "compact_gbdt_fixture", withExtension: "json", subdirectory: "Fixtures"))
+        let fixture = try JSONDecoder().decode(GBDTFixture.self, from: Data(contentsOf: url))
+        XCTAssertGreaterThan(fixture.model.trees.count, 0)
+        XCTAssertGreaterThanOrEqual(fixture.cases.count, 6)
+        for c in fixture.cases {
+            let got = fixture.model.evaluate(features: c.features)
+            XCTAssertLessThanOrEqual(got.p10, got.p50, "\(c.name): p10 <= p50")
+            XCTAssertLessThanOrEqual(got.p50, got.p90, "\(c.name): p50 <= p90")
+            XCTAssertEqual(got.p10, try XCTUnwrap(c.expected["p10"]), accuracy: 1e-4, "\(c.name) p10")
+            XCTAssertEqual(got.p50, try XCTUnwrap(c.expected["p50"]), accuracy: 1e-4, "\(c.name) p50")
+            XCTAssertEqual(got.p90, try XCTUnwrap(c.expected["p90"]), accuracy: 1e-4, "\(c.name) p90")
+        }
+    }
 }

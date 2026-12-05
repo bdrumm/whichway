@@ -8,7 +8,7 @@ import WidgetKit
 struct TripLiveActivity: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: TripActivityAttributes.self) { context in
-            LockScreenView(attributes: context.attributes, state: context.state)
+            LockScreenView(attributes: context.attributes, state: context.state, isStale: context.isStale)
                 .activityBackgroundTint(Color.black.opacity(0.55))
                 .activitySystemActionForegroundColor(Color.white)
         } dynamicIsland: { context in
@@ -19,7 +19,7 @@ struct TripLiveActivity: Widget {
                         VStack(alignment: .leading, spacing: 1) {
                             if context.state.riding, let next = context.state.connectionTs, let c = context.state.changeAt {
                                 Text("next \(Fmt.hhmm(next))").font(.headline)
-                                Text(c).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                                Text("off \(Fmt.hhmm(context.state.offTs)) · \(c)").font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                             } else if context.state.riding, let off = context.state.offAt {
                                 Text("off \(Fmt.hhmm(context.state.offTs))").font(.headline)
                                 Text(off).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
@@ -43,7 +43,13 @@ struct TripLiveActivity: Widget {
                             MarkMomentButton(marked: context.state.notesMarked ?? 0)
                             EndRouteButton()
                         }
-                        Text(subline(context.state)).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
+                        Text(subline(context.state, isStale: context.isStale)).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
+                        if context.state.boarding {
+                            HStack(spacing: 6) {
+                                OnTheTrainButton()
+                                NotOnTrainButton()
+                            }
+                        }
                         if context.state.riding {
                             HStack(spacing: 6) {
                                 if let here = context.state.changeHere { ChangedHereButton(text: here) }
@@ -64,13 +70,14 @@ struct TripLiveActivity: Widget {
         }
     }
 
-    private func subline(_ s: TripActivityAttributes.ContentState) -> String {
+    private func subline(_ s: TripActivityAttributes.ContentState, isStale: Bool = false) -> String {
         var bits: [String] = []
+        if isStale { bits.append("In tunnel · est.") }
         if s.stopsToChange != nil { bits.append("ETA \(Fmt.hhmm(s.arriveTs))") }
         if s.riding, let c = s.changeAt, let r = s.changeRoutes { bits.append("then the \(r) at \(Fmt.hhmm(s.boardTs)) from \(c)") }
         if !s.status.isEmpty { bits.append(s.status) }
         if let n = s.nextBoardTs { bits.append("next at \(Fmt.hhmm(n))") }
-        if s.offline { bits.append("offline") }
+        if s.offline && !isStale { bits.append("offline") }
         return bits.joined(separator: " · ")
     }
 }
@@ -171,15 +178,23 @@ struct ExtraBadge: View {
 struct LockScreenView: View {
     let attributes: TripActivityAttributes
     let state: TripActivityAttributes.ContentState
+    var isStale: Bool = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             if state.riding {
-                // on the train: the line, where the rider gets off it and the countdown to that
-                HStack(alignment: .center, spacing: 8) {
-                    Text(state.presumed ? "Presumably on the" : "On the").font(.subheadline).foregroundStyle(.secondary)
+                // on the train: the line, where the rider gets off it, and both alighting + connection times when changing
+                HStack(alignment: .center, spacing: 6) {
+                    Text("On the").font(.subheadline).foregroundStyle(.secondary)
                     RouteBullet(route: state.route, size: 26)
-                    Text(state.connectionTs.map { "next \(Fmt.hhmm($0))" } ?? "off \(Fmt.hhmm(state.offTs))").font(.title3.bold()).lineLimit(1).minimumScaleFactor(0.8)
+                    if state.presumed {
+                        Text("· est.").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                    }
+                    if let next = state.connectionTs {
+                        Text("off \(Fmt.hhmm(state.offTs)) · next \(Fmt.hhmm(next))").font(.headline.bold()).lineLimit(1).minimumScaleFactor(0.75)
+                    } else {
+                        Text("off \(Fmt.hhmm(state.offTs))").font(.title3.bold()).lineLimit(1).minimumScaleFactor(0.8)
+                    }
                     Spacer()
                     Countdown(boardTs: state.countdownTs).font(.system(size: 30, weight: .bold, design: .rounded))
                 }
@@ -236,10 +251,11 @@ struct LockScreenView: View {
 
     private var detail: String {
         var bits: [String] = []
+        if isStale { bits.append("In tunnel · est.") }
         if !state.trainLabel.isEmpty { bits.append(state.trainLabel) }
         if !state.status.isEmpty { bits.append(state.status) }
         if !state.riding, let c = state.changeAt, let r = state.changeRoutes { bits.append("change to the \(r) at \(c)") }
-        if state.offline { bits.append("offline, times from saved data") }
+        if state.offline && !isStale { bits.append("offline, times from saved data") }
         return bits.isEmpty ? (state.routeLabel ?? attributes.routeLabel) : bits.joined(separator: " · ")
     }
 }
