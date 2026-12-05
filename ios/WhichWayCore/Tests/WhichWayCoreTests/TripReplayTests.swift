@@ -122,6 +122,52 @@ struct ReplayOutcome {
     /// On the route's last train when the trace ran out: the trace stops where the phone ended the trip, so the walk-off
     /// at the destination is often not in it (and the replay has no location fixes to end the trip by). Not a miss.
     var onLastLegAtEnd = false
+    /// Total station stops felt across the replayed trip.
+    var stopsFelt = 0
+    /// Final timeline, transfer barometer excursion, and per-route lag residuals for chronological walk-forward learning.
+    var timeline: TripTimeline? = nil
+    var transferAbsAltitudeM: Double? = nil
+    var observedRouteLags: [(route: String, lagSec: Double)] = []
+}
+
+/// Aggregate scoreboard across all replayed trips.
+private struct ReplayScoreboard {
+    var trips = 0
+    var full = 0
+    var onLast = 0
+    var short = 0
+    var allLegsCorrect = 0
+    var allLegsTotal = 0
+    var transferLegsCorrect = 0
+    var transferLegsTotal = 0
+    var totalStopsFelt = 0
+
+    mutating func add(_ o: ReplayOutcome, truthRoutes: [String]?) {
+        trips += 1
+        if o.legsRidden >= o.routeLegs { full += 1 }
+        else if o.onLastLegAtEnd { onLast += 1 }
+        else { short += 1 }
+        totalStopsFelt += o.stopsFelt
+        guard let truth = truthRoutes, !truth.isEmpty else { return }
+        for (i, want) in truth.enumerated() where !want.isEmpty && want != "–" {
+            allLegsTotal += 1
+            if i >= 1 { transferLegsTotal += 1 }
+            let got = (o.called[safe: i] ?? "").replacingOccurrences(of: "?", with: "")
+            if !got.isEmpty && got != "–" && got == want {
+                allLegsCorrect += 1
+                if i >= 1 { transferLegsCorrect += 1 }
+            }
+        }
+    }
+
+    func pct(_ c: Int, _ n: Int) -> String {
+        guard n > 0 else { return "–" }
+        return String(format: "%.1f%% (%d/%d)", 100.0 * Double(c) / Double(n), c, n)
+    }
+
+    func markdownRow(label: String) -> String {
+        "| \(label) | \(trips) | \(full) | \(onLast) | \(short) | \(pct(allLegsCorrect, allLegsTotal)) | \(pct(transferLegsCorrect, transferLegsTotal)) | \(totalStopsFelt) |"
+    }
 }
 
 final class TripReplayTests: XCTestCase {
@@ -134,20 +180,41 @@ final class TripReplayTests: XCTestCase {
         let index = StationIndex(schedule: sched)
         let only = env["WHICHWAY_REPLAY_TRIP"]
         let files = try FileManager.default.contentsOfDirectory(atPath: dir).filter { $0.hasSuffix(".json") && Double($0.dropLast(5)) != nil && (only == nil || $0.hasPrefix(only!)) }.sorted()
-        var md = ["# Trip replay on current code", "",
-                  "Each stored trip with a motion trace, replayed through `RideSession` with the feed rebuilt from the store. *auto*: the motion "
-                  + "alone; *taps*: with the rider's own taps where they made them. *as recorded*: what the phone on the trip's build decided.", "",
-                  "| trip | build | route | as recorded | auto | taps | rider / review |", "|---|---|---|---|---|---|---|"]
-        var detail: [String] = []
-        var summary: [[String: Any]] = []
+        // Strictly chronological order by trip.createdTs so walk-forward PersonalRideProfile has ZERO future leakage.
+        var loaded: [(file: String, fx: ReplayFixture)] = []
         for f in files {
             let fx = try JSONDecoder().decode(ReplayFixture.self, from: Data(contentsOf: URL(fileURLWithPath: dir + "/" + f)))
+            loaded.append((f, fx))
+        }
+        loaded.sort { a, b in
+            if a.fx.trip.createdTs != b.fx.trip.createdTs { return a.fx.trip.createdTs < b.fx.trip.createdTs }
+            return a.file < b.file
+        }
+
+        var rows: [String] = []
+        var detail: [String] = []
+        var summary: [[String: Any]] = []
+        var autoBoard = ReplayScoreboard()
+        var tapsBoard = ReplayScoreboard()
+        var autoProfile = PersonalRideProfile()
+        var tapsProfile = PersonalRideProfile()
+        let tz = TimeZone(identifier: "America/New_York")!
+
+        for (_, fx) in loaded {
             let feed = ReplayFeed(fx)
-            guard let auto = replay(fx, feed: feed, sched: sched, index: index, taps: false) else { continue }
-            let taps = replay(fx, feed: feed, sched: sched, index: index, taps: true)
+            guard let auto = replay(fx, feed: feed, sched: sched, index: index, taps: false, profile: autoProfile) else { continue }
+            let taps = replay(fx, feed: feed, sched: sched, index: index, taps: true, profile: tapsProfile)
+            let truthRoutes = truthRouteList(fx)
+            autoBoard.add(auto, truthRoutes: truthRoutes)
+            if let tp = taps { tapsBoard.add(tp, truthRoutes: truthRoutes) }
+
+            // Chronological walk-forward learning ONLY AFTER trip i completes (zero future leakage).
+            learnChronologically(into: &autoProfile, fx: fx, outcome: auto, tz: tz)
+            if let tp = taps { learnChronologically(into: &tapsProfile, fx: fx, outcome: tp, tz: tz) }
+
             let recorded = recordedSummary(fx)
             let truth = truthSummary(fx)
-            md.append("| \(day(fx.trip.createdTs)) | \(fx.trip.appBuild ?? "–") | \(fx.trip.routeLabel ?? "") | \(recorded) | \(short(auto)) | \(taps.map(short) ?? "–") | \(truth) |")
+            rows.append("| \(day(fx.trip.createdTs)) | \(fx.trip.appBuild ?? "–") | \(fx.trip.routeLabel ?? "") | \(recorded) | \(short(auto)) | \(taps.map(short) ?? "–") | \(truth) |")
             var d = "## \(day(fx.trip.createdTs)) · \(fx.trip.routeLabel ?? "")\n\n"
             if fx.arrivals.isEmpty { d += "_no feed in the store for this trip_\n\n" }
             let autoLines: [String] = auto.lines.map { "- " + $0 }
@@ -158,8 +225,23 @@ final class TripReplayTests: XCTestCase {
             }
             detail.append(d)
             summary.append(["trip": fx.trip.id, "start": fx.trip.createdTs, "auto": short(auto), "taps": taps.map(short) ?? "", "recorded": recorded, "truth": truth,
-                            "autoLegs": auto.legsRidden, "routeLegs": auto.routeLegs, "autoCalled": auto.called, "autoEndedBy": auto.endedBy ?? ""])
+                            "autoLegs": auto.legsRidden, "routeLegs": auto.routeLegs, "autoCalled": auto.called, "autoEndedBy": auto.endedBy ?? "",
+                            "autoStopsFelt": auto.stopsFelt, "tapsStopsFelt": taps?.stopsFelt ?? 0])
         }
+
+        let md = [
+            "# Trip replay on current code", "",
+            "### Scoreboard", "",
+            "| mode | trips | full | on_last | SHORT | ALL-leg accuracy | TRANSFER leg>=1 accuracy | total stops felt |",
+            "|---|---:|---:|---:|---:|---|---|---:|",
+            autoBoard.markdownRow(label: "auto"),
+            tapsBoard.markdownRow(label: "taps"),
+            "",
+            "Each stored trip with a motion trace, replayed chronologically through `RideSession` with walk-forward `PersonalRideProfile` and the feed rebuilt from the store. *auto*: the motion "
+                + "alone; *taps*: with the rider's own taps where they made them. *as recorded*: what the phone on the trip's build decided.", "",
+            "| trip | build | route | as recorded | auto | taps | rider / review |", "|---|---|---|---|---|---|---|"
+        ] + rows
+
         let out = (md + ["", "Times are local to the trip; every decision the session made is listed below.", ""] + detail).joined(separator: "\n")
         try out.write(toFile: dir + "/replay_report.md", atomically: true, encoding: .utf8)
         let js = try JSONSerialization.data(withJSONObject: summary, options: [.prettyPrinted, .sortedKeys])
@@ -168,7 +250,7 @@ final class TripReplayTests: XCTestCase {
 
     // MARK: - one trip
 
-    private func replay(_ fx: ReplayFixture, feed: ReplayFeed, sched: ClientSchedule, index: StationIndex, taps: Bool) -> ReplayOutcome? {
+    private func replay(_ fx: ReplayFixture, feed: ReplayFeed, sched: ClientSchedule, index: StationIndex, taps: Bool, profile: PersonalRideProfile) -> ReplayOutcome? {
         var trip = fx.trip
         // start where the rider did: the record's own start route, when the route changed on the way
         if let st = trip.startLegs, !st.isEmpty { trip.legs = st; trip.routeLabel = trip.startRouteLabel ?? trip.routeLabel }
@@ -199,11 +281,31 @@ final class TripReplayTests: XCTestCase {
             makeLegPlans(p, schedule: sched, index: index, originId: originId, destId: destId, chosen: chosen, preferred: p.id == firstId ? preferred : [:])
         }
         var session = RideSession()
-        let plannerChanges = { [sel] () -> [EarlyChange] in
+        var cal = Calendar(identifier: .gregorian); cal.timeZone = tz
+        let comps = cal.dateComponents([.hour, .minute, .weekday], from: Date(timeIntervalSince1970: trip.createdTs))
+        let hour = Double(comps.hour ?? 0) + Double(comps.minute ?? 0) / 60.0
+        let weekday = comps.weekday ?? 1
+        session.corridorPrior = profile.corridorPrior(origin: originId, dest: destId, hour: hour, weekday: weekday, now: trip.createdTs)
+        var lagOffsets: [String: Double] = [:]
+        for route in profile.routeLagOffsets.keys {
+            let off = profile.routeLagOffsetSec(route: route)
+            if off != 0 { lagOffsets[route] = off }
+        }
+        session.personalRouteLagOffset = lagOffsets
+        func plannerChanges(for currentSel: PathOption) -> [EarlyChange] {
             // the planner's list for the first leg: every change off each of its lines toward the destination
             var outCh: [EarlyChange] = [], seen = Set<String>()
-            for k in sel.legs[0].keys {
-                for ch in changesOnTheWay(from: sel, ridingKey: k, among: options, index: index) where !seen.contains(ch.option.id) { seen.insert(ch.option.id); outCh.append(ch) }
+            guard !currentSel.legs.isEmpty else { return [] }
+            for k in currentSel.legs[0].keys {
+                for ch in changesOnTheWay(from: currentSel, ridingKey: k, among: options, index: index) where !seen.contains(ch.option.id) { seen.insert(ch.option.id); outCh.append(ch) }
+            }
+            return outCh.sorted { $0.stopIdx != $1.stopIdx ? $0.stopIdx < $1.stopIdx : ($0.acrossPlatform && !$1.acrossPlatform) }
+        }
+        func earlyCandidates(for currentSel: PathOption) -> [EarlyChange] {
+            guard !currentSel.legs.isEmpty else { return [] }
+            var outCh: [EarlyChange] = [], seen = Set<String>()
+            for k in currentSel.legs[0].keys {
+                for ch in earlierChanges(from: currentSel, ridingKey: k, among: options, index: index) where !seen.contains(ch.option.id) { seen.insert(ch.option.id); outCh.append(ch) }
             }
             return outCh.sorted { $0.stopIdx != $1.stopIdx ? $0.stopIdx < $1.stopIdx : ($0.acrossPlatform && !$1.acrossPlatform) }
         }
@@ -212,16 +314,18 @@ final class TripReplayTests: XCTestCase {
         let start = TripTimeline(startTs: trip.createdTs, startedBy: trip.startedBy ?? "gps", startDistanceM: trip.startDistanceM, originStation: originId,
                                  destStation: destId, transferStation: sel.transfer?.station, legs: sel.legs.count)
         session.begin(start, distanceToOriginM: trip.startDistanceM, legs: plans(sel), now: trip.createdTs)
+        let initialEarly = earlyCandidates(for: sel)
+        session.setEarlyTransferCandidates(initialEarly)
         session.updateForecast(boardTs: trip.predictedBoardTs, arriveTs: trip.predictedArriveTs, now: trip.createdTs)
         out.routeLabel = sel.label
         out.lines.append("\(hm(trip.createdTs)) start on \(sel.label)")
         var keys = Set(sel.legs.flatMap { $0.keys })
         for p in plans(sel) { keys.formUnion(p.platformKeys.keys) }
+        for ch in initialEarly.prefix(3) { keys.formUnion(ch.nextKeys) }
         var lastLegs = 0, lastOn = false, lastBelief: [Int: String] = [:], lastPending = false
         var tapsLeft = taps ? ((trip.notOnTrainTaps ?? []).map { ($0, "not on the train") } + (trip.changedEarlyTaps ?? []).map { ($0, "changed trains") }).sorted { $0.0 < $1.0 } : []
         var lastSwitch = -Double.infinity
         let cols = fx.trace.columns ?? ["ts", "stepEnergy", "pushG", "shakeG"]
-        let ix = Dictionary(uniqueKeysWithValues: cols.enumerated().map { ($1, $0) })
         // WHICHWAY_REPLAY_POLL="interval,offset": the phone's poll cadence (30 s on the minute grid by default)
         let pollCfg = (ProcessInfo.processInfo.environment["WHICHWAY_REPLAY_POLL"] ?? "30,0").split(separator: ",").compactMap { Double($0) }
         let pollEvery = pollCfg.first ?? 30
@@ -248,7 +352,10 @@ final class TripReplayTests: XCTestCase {
         func adopt(_ p: PathOption, why: String, at ts: Double) {
             sel = p
             session.replan(legs: plans(p), transferStation: p.transfer?.station, transferStops: nil)
+            let updatedEarly = earlyCandidates(for: p)
+            session.setEarlyTransferCandidates(updatedEarly)
             for pl in plans(p) { keys.formUnion(pl.keys); keys.formUnion(pl.platformKeys.keys) }
+            for ch in updatedEarly.prefix(3) { keys.formUnion(ch.nextKeys) }
             out.lines.append("\(hm(ts)) route → \(p.label) (\(why))")
         }
         func follow(_ now: Double) {
@@ -286,7 +393,8 @@ final class TripReplayTests: XCTestCase {
             }
         }
         for row in fx.trace.seconds {
-            guard let ts = row[safe: ix["ts"] ?? 0] else { continue }
+            guard let m = decodeMotionTraceRow(row, columns: cols) else { continue }
+            let ts = m.ts
             while nextPoll <= ts {
                 var boards: [String: LineBoard] = [:]
                 for k in keys { if let line = sched.lines[k] { boards[k] = feed.board(k, line: line, now: nextPoll) } }
@@ -299,10 +407,9 @@ final class TripReplayTests: XCTestCase {
             while let tap = tapsLeft.first, tap.0 <= ts {
                 tapsLeft.removeFirst()
                 out.lines.append("\(hm(tap.0)) the rider taps \"\(tap.1)\"")
-                if tap.1 == "not on the train" { let ch = plannerChanges(); session.notOnTrain(now: tap.0, changes: ch) } else if let ec = session.earlyChange { session.takeChange(ec.change, alightTs: ec.alightTs, now: tap.0) }
+                if tap.1 == "not on the train" { let ch = plannerChanges(for: sel); session.notOnTrain(now: tap.0, changes: ch) } else if let ec = session.earlyChange { session.takeChange(ec.change, alightTs: ec.alightTs, now: tap.0) }
                 note(tap.0); follow(tap.0)
             }
-            let m = MotionSecond(ts: ts, stepEnergy: row[safe: ix["stepEnergy"] ?? 1] ?? 0, pushG: row[safe: ix["pushG"] ?? 2] ?? 0, shakeG: row[safe: ix["shakeG"] ?? 3] ?? 0)
             session.motion(m)
             note(ts)
             if session.tracker?.phase == .arrived { break }
@@ -313,6 +420,10 @@ final class TripReplayTests: XCTestCase {
         out.onLastLegAtEnd = t.map { $0.onTrain && $0.timeline.legsRidden == sel.legs.count - 1 } ?? false
         out.events = t?.timeline.events ?? []
         out.endedBy = t?.timeline.endedBy
+        out.stopsFelt = t?.timeline.stopSpans.count ?? 0
+        out.timeline = t?.timeline
+        out.transferAbsAltitudeM = session.transferAbsAltitudeM
+        out.observedRouteLags = session.observedRouteLags
         out.called = (0..<sel.legs.count).map { l in
             guard let b = session.belief(leg: l) else { return "–" }
             return "\(b.route ?? "?")\(b.settled ? "" : "?")"
@@ -320,6 +431,55 @@ final class TripReplayTests: XCTestCase {
         out.routeLabel = sel.label
         if let e = out.endedBy { out.lines.append("ended: \(e)") }
         return out
+    }
+
+    private func truthRouteList(_ fx: ReplayFixture) -> [String]? {
+        guard let t = fx.truth else { return nil }
+        if let r = t.riderLines, !r.isEmpty { return r }
+        let m = (t.legs ?? []).compactMap(\.route).filter { !$0.isEmpty }
+        return m.isEmpty ? nil : m
+    }
+
+    /// Chronological walk-forward update: folds trip `i`'s truth / settled legs into `profile` ONLY after trip `i` ends.
+    private func learnChronologically(into profile: inout PersonalRideProfile, fx: ReplayFixture, outcome: ReplayOutcome, tz: TimeZone) {
+        guard var tl = outcome.timeline else { return }
+        if let routes = truthRouteList(fx), !routes.isEmpty {
+            // Resolve direction suffix per leg from recorded legs / settled beliefs so truth routes become line keys ("F_N").
+            func dirForLeg(_ idx: Int) -> String {
+                if let k = tl.boarded.first(where: { $0.leg == idx })?.key,
+                   let suf = k.split(separator: "_").last, !suf.isEmpty {
+                    return String(suf)
+                }
+                if let line = fx.trip.legs[safe: idx]?.line,
+                   let suf = line.split(separator: "_").last, !suf.isEmpty {
+                    return String(suf)
+                }
+                if let from = fx.trip.legs[safe: idx]?.from, let last = from.last, last == "N" || last == "S" {
+                    return String(last)
+                }
+                return "N"
+            }
+            var boarded: [BoardedLeg] = []
+            for (idx, r) in routes.enumerated() where !r.isEmpty && r != "–" {
+                let key = r.contains("_") ? r : "\(r)_\(dirForLeg(idx))"
+                let confirmed = fx.truth?.riderLines?.isEmpty == false
+                boarded.append(BoardedLeg(
+                    leg: idx,
+                    key: key,
+                    trainId: nil,
+                    chosenKey: key,
+                    confidence: 1.0,
+                    verdict: .onPlan,
+                    evidence: confirmed ? ["hand"] : ["truth"]
+                ))
+            }
+            if !boarded.isEmpty { tl.boarded = boarded }
+            if let xfer = fx.truth?.legs?.compactMap(\.riderTransfer).first(where: { !$0.isEmpty }) {
+                tl.transferStation = xfer
+            }
+            tl.legs = max(tl.legs, boarded.count)
+        }
+        profile.learn(from: tl, timeZone: tz, transferAbsAltitudeM: outcome.transferAbsAltitudeM, routeLagObs: outcome.observedRouteLags)
     }
 
     private func short(_ o: ReplayOutcome) -> String {

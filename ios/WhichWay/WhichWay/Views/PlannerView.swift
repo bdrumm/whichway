@@ -905,7 +905,7 @@ struct PlannerView: View {
                 frozenLegs.insert(trip.currentLeg)
             }
             followPlan(now: now)
-            trip.observeBoards(data.boards, now: now)
+            trip.observeBoards(data.predictedBoards(for: "baseline"), now: now)
             refreshRideArrival()
             checkReroute(now: now)
             offerEarlyChange(now: now)
@@ -1501,7 +1501,7 @@ struct PlannerView: View {
         if trip.onTrain {
             guard let c = trip.boardedCandidate ?? plannedTrains[leg],
                   let it = ridingItinerary(boards: data.predictedBoards, schedule: sched, option: sel, leg: leg, boarded: c, now: data.now,
-                                           departedTs: trip.rideDepartedTs(leg: leg)) else { dropOtherLegsRide(sel, leg: leg); return }
+                                           departedTs: trip.rideDepartedTs(leg: leg), calibrator: trip.calibrator, clientModel: data.model) else { dropOtherLegsRide(sel, leg: leg); return }
             rideItinerary = it
             trip.setLiveArrival(it.arriveTs)
         } else if leg > 0 {
@@ -1551,8 +1551,13 @@ struct PlannerView: View {
     /// On the first leg's train, the change short of the route's own at the station the train is at (or left a few
     /// minutes ago) goes to the trip bar and the Live Activity as one tap; nil anywhere else.
     private func offerEarlyChange(now: Double) {
-        guard trip.onTrain, trip.currentLeg == 0, let c = trip.rideTrain,
-              let o = earlyChangeOffer(earlyChanges(ridingKey: c.key), train: c, now: now) else {
+        guard trip.onTrain, trip.currentLeg == 0, let c = trip.rideTrain else {
+            trip.setEarlyTransferCandidates([])
+            trip.offerEarlyChange(nil, alightTs: nil); return
+        }
+        let changes = earlyChanges(ridingKey: c.key)
+        trip.setEarlyTransferCandidates(changes)
+        guard let o = earlyChangeOffer(changes, train: c, now: now) else {
             trip.offerEarlyChange(nil, alightTs: nil); return
         }
         trip.offerEarlyChange(o.change, alightTs: earlyChangeAlightTs(o.change, train: c, now: now))
@@ -1575,7 +1580,7 @@ struct PlannerView: View {
         }
         switchRoute(to: alt)
         let resolved = connectionAfterChange(c.change, alightTs: c.alightTs, boards: data.boards, schedule: sched, now: data.now)
-        if !c.waiting, let train = resolved.boarded {
+        if !c.waiting, !trip.onTrain, let train = resolved.boarded {
             trip.setOnTrain(train, now: data.now)
         } else {
             trip.seedCurrentLeg(resolved.seeded, now: data.now)
@@ -1996,7 +2001,7 @@ struct PlannerView: View {
         withAnimation { trip.begin(tl, distanceToOriginM: d, observation: obs, legs: plans, now: data.now, firstRunSec: firstRun) }
         // the feeds as they are now, at once: a train pulling away seconds after the route starts is matched against them
         // rather than against nothing until the next poll (Oct 13 at 14 St: 14 s)
-        trip.observeBoards(data.boards, now: data.now)
+        trip.observeBoards(data.predictedBoards(for: "baseline"), now: data.now)
         seedStandingTrains(plans.first)
         data.requestGeometry()
         loc.startTracking()
@@ -2075,8 +2080,12 @@ struct PlannerView: View {
     private func feedLocation() {
         guard trip.phase != nil else { checkArrival(); checkApproach(); return }
         guard let l = loc.location else { return }
+        let speed = (l.speed.isFinite && l.speed >= 0) ? l.speed : loc.lastFixTelemetry?.speedMps
+        let course = (l.course.isFinite && l.course >= 0) ? l.course : loc.lastFixTelemetry?.courseDeg
+        let floor = l.floor?.level ?? loc.lastFixTelemetry?.floorLevel
         trip.location(ts: l.timestamp.timeIntervalSince1970, toOriginM: originDistanceM, toDestM: distanceM(to: destId), now: data.now,
-                      coordinate: (l.coordinate.latitude, l.coordinate.longitude), accuracyM: l.horizontalAccuracy)
+                      coordinate: (l.coordinate.latitude, l.coordinate.longitude), accuracyM: l.horizontalAccuracy,
+                      speedMps: speed, courseDeg: course, floorLevel: floor)
     }
 
     /// A fresh fix every poll while a trip is on screen and not started yet (only once location is allowed).

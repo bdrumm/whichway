@@ -71,6 +71,13 @@ struct PollSpan: Equatable {
     var to: Double
 }
 
+/// Modeled p50/p10/p90 stop arrival window captured from `LiveTrain.pred` (feed-timestamp frame).
+struct ModeledStopWindow: Equatable {
+    var p50: Double
+    var lo: Double
+    var hi: Double
+}
+
 struct BoardingCandidate: Equatable {
     var trainId: String          // LiveTrain.id, "F_N|tripId"
     var key: String              // line key, "F_N"
@@ -84,6 +91,7 @@ struct BoardingCandidate: Equatable {
     var alightIdx: Int? = nil    // the alighting stop's index on this line, when the line serves it
     var stoppedAtBoardTs: Double? = nil   // the last poll at which the feed placed the train standing at the boarding stop
     var stopTs: [Int: Double] = [:]       // the feed's latest time at each stop past the boarding stop (kept once the train has passed)
+    var predStopTs: [Int: ModeledStopWindow] = [:] // modeled p50/lo/hi stop windows from `LiveTrain.pred`
     var progressIdx: Int? = nil           // the train's next stop index at the last poll
     var samePlatform: Bool = true         // boards at the leg's own platform (else another platform of the station: the 8 Av L beside the A/C/E)
     var stoodAt: [Int: PollSpan] = [:]    // past the boarding stop: the first and last poll at which the feed had the train standing at each stop
@@ -180,6 +188,7 @@ struct DepartureLog: Equatable {
         var alightIdx: Int? = nil
         var stoppedAtBoardTs: Double? = nil
         var stopTs: [Int: Double] = [:]
+        var predStopTs: [Int: ModeledStopWindow] = [:]
         var progressIdx: Int? = nil
         var samePlatform: Bool = true
         var atOrigin: Bool = false
@@ -219,6 +228,11 @@ struct DepartureLog: Equatable {
             e.lastSeenTs = now
             e.progressIdx = t.nextIdx
             for pt in pts where pt.idx > boardIdx { e.stopTs[pt.idx] = pt.ts }
+            if let predPts = t.pred?.points {
+                for pt in predPts where pt.idx > boardIdx {
+                    e.predStopTs[pt.idx] = ModeledStopWindow(p50: pt.etaTs, lo: pt.loTs, hi: pt.hiTs)
+                }
+            }
             if let s = span {
                 e.alightTs = pts.first(where: { $0.idx == s.to })?.ts ?? e.alightTs
                 e.stops = s.to - s.from
@@ -240,8 +254,15 @@ struct DepartureLog: Equatable {
     private func candidate(_ e: Entry, chosenTrainId: String?) -> BoardingCandidate {
         BoardingCandidate(trainId: e.trainId, key: e.key, route: e.route, boardTs: e.boardTs, alightTs: e.alightTs,
                           stopsToAlight: e.stops, chosen: e.trainId == chosenTrainId, onLeg: e.onLeg, boardIdx: e.boardIdx, alightIdx: e.alightIdx,
-                          stoppedAtBoardTs: e.stoppedAtBoardTs, stopTs: e.stopTs, progressIdx: e.progressIdx, samePlatform: e.samePlatform,
+                          stoppedAtBoardTs: e.stoppedAtBoardTs, stopTs: e.stopTs, predStopTs: e.predStopTs, progressIdx: e.progressIdx, samePlatform: e.samePlatform,
                           stoodAt: e.stoodAt, atOrigin: e.atOrigin)
+    }
+
+    /// All trains currently followed by this log, sorted deterministically by boarding time then trainId.
+    func allCandidates(chosenTrainId: String? = nil) -> [BoardingCandidate] {
+        entries.values
+            .map { candidate($0, chosenTrainId: chosenTrainId) }
+            .sorted { $0.boardTs != $1.boardTs ? $0.boardTs < $1.boardTs : $0.trainId < $1.trainId }
     }
 
     /// The trains whose time at the boarding stop fell within `windowSec` of a departure felt at `ts`.
@@ -318,7 +339,7 @@ struct DepartureLog: Equatable {
             return
         }
         entries[c.trainId] = Entry(trainId: c.trainId, key: c.key, route: c.route, boardTs: c.boardTs, alightTs: c.alightTs, stops: c.stopsToAlight, onLeg: c.onLeg,
-                                   lastSeenTs: now, boardIdx: c.boardIdx, alightIdx: c.alightIdx, stoppedAtBoardTs: c.stoppedAtBoardTs, stopTs: c.stopTs, progressIdx: c.progressIdx,
+                                   lastSeenTs: now, boardIdx: c.boardIdx, alightIdx: c.alightIdx, stoppedAtBoardTs: c.stoppedAtBoardTs, stopTs: c.stopTs, predStopTs: c.predStopTs, progressIdx: c.progressIdx,
                                    samePlatform: c.samePlatform, atOrigin: c.atOrigin, stoodAt: c.stoodAt)
     }
 
@@ -409,7 +430,18 @@ struct LineInference {
     /// at the platform that is not on the leg counts half; within a line the trains are equal.
     /// `lineFit` scales the other lines' weights: how well each suits the trip (`platformLineFit`), times what the
     /// rider's own habits say of it, as the planner puts them on the leg's plan.
-    func prior(_ cands: [BoardingCandidate], leg: Int, chosenKey: String?, learnedShare: Double? = nil, lineFit: [String: Double] = [:]) -> [String: Double] {
+    /// When a personalized `corridorPrior` with `totalWeight >= 1.5` is supplied, bounded line-affinity scaling
+    /// nudges Leg 0 toward usual corridor lines (`0.7..1.5x`) and Leg 1+ toward the active transfer corridor set
+    /// (`1.35x+` vs `0.65x`), leaving timing/stop/GPS evidence free to override when contradictory.
+    func prior(
+        _ cands: [BoardingCandidate],
+        leg: Int,
+        chosenKey: String?,
+        learnedShare: Double? = nil,
+        lineFit: [String: Double] = [:],
+        corridorPrior: CorridorPrior? = nil,
+        transferStation: String? = nil
+    ) -> [String: Double] {
         guard !cands.isEmpty else { return [:] }
         let pc = priorChosen(leg: leg, learnedShare: learnedShare)
         var lineWeight: [String: Double] = [:]
@@ -426,6 +458,33 @@ struct LineInference {
             for (k, w) in lineWeight { lineMass[k] = (1 - pc) * w / max(otherTotal, 1.0) }
         } else {
             for (k, w) in lineWeight { lineMass[k] = otherTotal > 0 ? w / otherTotal : 0 }
+        }
+        if let cp = corridorPrior, cp.totalWeight >= 1.5 {
+            var scales: [String: Double] = [:]
+            if leg == 0, !cp.leg0Shares.isEmpty {
+                for k in lineMass.keys {
+                    let s = cp.leg0Share(k)
+                    scales[k] = min(1.5, max(0.7, 0.7 + 0.8 * s))
+                }
+            } else if leg >= 1, let st = transferStation, let corridorSet = cp.transferCorridorLines[st], !corridorSet.isEmpty {
+                for k in lineMass.keys {
+                    if corridorSet.contains(k) {
+                        let ls = cp.transferLineShare(at: st, key: k)
+                        scales[k] = min(1.60, 1.35 + 0.25 * ls)
+                    } else {
+                        scales[k] = 0.65
+                    }
+                }
+            }
+            if !scales.isEmpty {
+                let origSum = lineMass.values.reduce(0, +)
+                var scaled: [String: Double] = [:]
+                for (k, m) in lineMass { scaled[k] = m * (scales[k] ?? 1.0) }
+                let newSum = scaled.values.reduce(0, +)
+                if origSum > 0, newSum > 0 {
+                    for (k, v) in scaled { lineMass[k] = v * (origSum / newSum) }
+                }
+            }
         }
         var countByLine: [String: Int] = [:]
         for c in cands { countByLine[c.key, default: 0] += 1 }
@@ -462,8 +521,8 @@ struct LineInference {
     /// against that moment, and, when the feed reported vehicle positions, whether it had the train standing at
     /// the platform just before (a train never seen standing there keeps `stoppedAtFloor`).
     func fromDeparture(_ cands: [BoardingCandidate], departedTs: Double, leg: Int, chosenKey: String?, learnedShare: Double? = nil,
-                       lineFit: [String: Double] = [:]) -> LineBelief {
-        let p = prior(cands, leg: leg, chosenKey: chosenKey, learnedShare: learnedShare, lineFit: lineFit)
+                       lineFit: [String: Double] = [:], corridorPrior: CorridorPrior? = nil, transferStation: String? = nil) -> LineBelief {
+        let p = prior(cands, leg: leg, chosenKey: chosenKey, learnedShare: learnedShare, lineFit: lineFit, corridorPrior: corridorPrior, transferStation: transferStation)
         let positions = cands.contains { $0.stoppedAtBoardTs != nil }
         var w: [String: Double] = [:]
         for c in cands {

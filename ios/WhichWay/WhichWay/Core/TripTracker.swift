@@ -138,6 +138,7 @@ struct TripTracker {
     private(set) var phase: TripPhase
     private(set) var timeline: TripTimeline
     private(set) var motionState: MotionState = .unknown
+    private(set) var motionHMM = RideMotionHMM()
     private var detector = BoardingDetector()
     private var stillRun = 0
     private var walkRun = 0
@@ -266,6 +267,23 @@ struct TripTracker {
     /// whether the phone moved with a train (`RideContinuity`). The last couple of hundred.
     private(set) var pushRuns: [Double] = []
     private var pushRun = 0
+    /// Walking bursts >= 4 s recorded across the trip (start timestamp and duration), for multi-leg transfer scoring.
+    private(set) var walkBursts: [(startTs: Double, durationSec: Double)] = []
+    private var walkBurstStartTs: Double? = nil
+    private var walkBurstLastTs: Double? = nil
+    private var walkBurstSecs = 0
+    private var walkBurstGap = 0
+    private var activeWalkBurstIdx: Int? = nil
+    /// Recent coarse/precise location fixes (up to 350 m accuracy, last 40 fixes) for `TrajectoryFilter`.
+    private(set) var recentFixes: [(ts: Double, lat: Double, lon: Double, accuracyM: Double, speedMps: Double?)] = []
+    /// Causal push-bracketed station stops detected by `RideMotionHMM`.
+    var detectedStationStops: [DetectedStationStop] { motionHMM.detectedStops }
+    /// Barometer vertical transitions detected by `RideMotionHMM`.
+    var altitudeShifts: [BarometerShift] { motionHMM.altitudeShifts }
+    /// Forward-filtered on-train probability from `RideMotionHMM`.
+    var onTrainProbability: Double { motionHMM.onTrainProbability }
+    /// Active unreported tunnel/station hold duration (> 45 s while riding), else 0.
+    func offlineHoldElapsedSec(now: Double) -> Double { onTrain ? motionHMM.offlineHoldElapsedSec(now: now) : 0 }
     /// The motion sensors have reported on this route.
     var sensing: Bool { hasMotion }
 
@@ -284,9 +302,25 @@ struct TripTracker {
     /// `accuracyM` is the fix's own uncertainty: one worse than `usableAccuracyM` (a fix from cell towers, or
     /// one under a station roof) changes nothing, and speeds come only from `preciseAccuracyM` fixes. Unknown
     /// accuracy counts as precise (the package tests, a simulator).
-    mutating func location(ts: Double, toOriginM: Double?, toDestM: Double?, now: Double, accuracyM: Double? = nil) {
+    mutating func location(
+        ts: Double,
+        toOriginM: Double?,
+        toDestM: Double?,
+        now: Double,
+        accuracyM: Double? = nil,
+        coordinate: (lat: Double, lon: Double)? = nil,
+        speedMps: Double? = nil,
+        courseDeg: Double? = nil,
+        floorLevel: Int? = nil
+    ) {
         guard phase != .arrived else { return }
         let acc = accuracyM.map { $0 < 0 ? Double.infinity : $0 } ?? 0
+        if let coord = coordinate, coord.lat.isFinite, coord.lon.isFinite, acc <= 350.0 {
+            let storedAcc = accuracyM == nil ? 10.0 : max(1.0, acc)
+            let validSpeed = speedMps.flatMap { ($0.isFinite && $0 >= 0) ? $0 : nil }
+            recentFixes.append((ts: ts, lat: coord.lat, lon: coord.lon, accuracyM: storedAcc, speedMps: validSpeed))
+            if recentFixes.count > 40 { recentFixes.removeFirst(recentFixes.count - 40) }
+        }
         guard acc <= usableAccuracyM else { checkDestination(now: now); return }
         if phase == .approaching, let d = toOriginM {
             if let last = lastFix, ts > last.ts, max(acc, last.acc) <= preciseAccuracyM {
@@ -352,9 +386,47 @@ struct TripTracker {
         if firstMotionTs == nil { firstMotionTs = m.ts }
         recent.append(m)
         if recent.count > 16 { recent.removeFirst(recent.count - 16) }
+        let input = MotionInput(m)
+        let isJostle = m.gyroRMS != nil && m.pushCoherence != nil && motionHMM.isPocketJostle(input)
+        let hmmUpdate = motionHMM.feed(input)
         refineDeparture(m)
         timeline.motionSeconds += 1
         let walking = m.stepEnergy > detector.stepThreshold
+        let burstWalking = walking || (m.stepCadence.map { $0 >= motionHMM.walkCadenceThreshold } ?? false)
+        if burstWalking {
+            if walkBurstStartTs == nil {
+                walkBurstStartTs = m.ts
+                walkBurstSecs = 1
+                walkBurstLastTs = m.ts
+                walkBurstGap = 0
+                activeWalkBurstIdx = nil
+            } else {
+                walkBurstSecs += 1
+                walkBurstLastTs = m.ts
+                walkBurstGap = 0
+            }
+            if walkBurstSecs >= 4, let start = walkBurstStartTs {
+                let dur = max(Double(walkBurstSecs), (walkBurstLastTs ?? m.ts) - start + 1.0)
+                if let idx = activeWalkBurstIdx, walkBursts.indices.contains(idx) {
+                    walkBursts[idx].durationSec = dur
+                } else {
+                    walkBursts.append((startTs: start, durationSec: dur))
+                    if walkBursts.count > 100 {
+                        walkBursts.removeFirst(walkBursts.count - 100)
+                    }
+                    activeWalkBurstIdx = walkBursts.count - 1
+                }
+            }
+        } else if walkBurstStartTs != nil {
+            walkBurstGap += 1
+            if walkBurstGap > 2 {
+                walkBurstStartTs = nil
+                walkBurstLastTs = nil
+                walkBurstSecs = 0
+                walkBurstGap = 0
+                activeWalkBurstIdx = nil
+            }
+        }
         if walking {
             if walkRun == 0 { walkStartTs = m.ts }
             walkRun += 1; stillRun = 0
@@ -370,8 +442,8 @@ struct TripTracker {
             recentSteps.removeAll { $0 <= m.ts - brokenWalkWindowSec }
         }
         if afterAlight, walking { timeline.walkingSecondsBetweenTrains += 1 }
-        if phase == .riding, !walking, m.pushG >= detector.pushThreshold || m.shakeG >= detector.shakeThreshold { lastMovingTs = m.ts }
-        if phase == .riding, !walking, m.pushG >= detector.pushThreshold {
+        if phase == .riding, !walking, (!isJostle && m.pushG >= detector.pushThreshold) || m.shakeG >= detector.shakeThreshold { lastMovingTs = m.ts }
+        if phase == .riding, !walking, !isJostle, m.pushG >= detector.pushThreshold {
             pushRun += 1
             if pushRun == detector.pushSeconds {
                 let start = m.ts - Double(detector.pushSeconds - 1)
@@ -445,6 +517,7 @@ struct TripTracker {
                 lastRideStopTimes = stopTimes
                 stopsFelt = 0; quietRun = 0; stopTimes = []; quietStartTs = nil
                 timeline.walkingSecondsBetweenTrains += Double(walkRun)   // the steps that confirmed the alighting
+                motionHMM.resetPushEpisodeAndStanding()
                 if timeline.events.filter({ $0.kind == .alighted }).count >= timeline.legs { alightedAll = true }
             }
         } else if riding {
@@ -461,6 +534,18 @@ struct TripTracker {
             } else {
                 if quietRun >= stopQuietSec { stopsFelt += 1; closeSpan(at: m.ts) }
                 quietRun = 0; quietStartTs = nil
+            }
+        }
+        if let stop = hmmUpdate.newStop, phase == .riding, onTrain {
+            let curRide = max(0, rideCount - 1)
+            let rideDep = ride(curRide)?.departedTs ?? -Double.infinity
+            let dedupWindow = hmmUpdate.replacedPreviousStop ? max(30.0, motionHMM.refractorySec) : 30.0
+            let alreadyRecorded = stopTimes.contains(where: { abs($0 - stop.startTs) <= dedupWindow })
+                || timeline.stopSpans.contains(where: { $0.ride == curRide && abs($0.start - stop.startTs) <= dedupWindow })
+            if stop.startTs >= rideDep - 5.0 && !alreadyRecorded {
+                stopTimes.append(stop.startTs)
+                timeline.stopSpans.append(FeltStop(ride: curRide, start: stop.startTs, end: stop.endTs))
+                stopsFelt += 1
             }
         }
         motionState = detector.state
@@ -586,6 +671,7 @@ struct TripTracker {
         afterAlight = true
         timeline.events.append(MotionEvent(kind: .alighted, ts: ts))
         detector.standDown()
+        motionHMM.resetPushEpisodeAndStanding()
         motionState = detector.state
         if timeline.events.filter({ $0.kind == .alighted }).count >= timeline.legs { alightedAll = true }
     }
@@ -605,6 +691,7 @@ struct TripTracker {
         timeline.events.append(MotionEvent(kind: .alighted, ts: ts))
         timeline.walkingSecondsBetweenTrains += Double(walkRun)
         detector.standDown()
+        motionHMM.resetPushEpisodeAndStanding()
         motionState = .walking
         if timeline.events.filter({ $0.kind == .alighted }).count >= timeline.legs { alightedAll = true }
     }
@@ -618,6 +705,7 @@ struct TripTracker {
             // a ride assumed from the timetable: the rider let that train go, so the forecast follows the next one again
             timeline.rideAssumed = false
             declinedBoardTs = timeline.forecastBoardTs
+            motionHMM.resetAfterFalseRide(since: nil)
             if timeline.events.last?.kind != .alighted { phase = .atStation; arriveAnchor = nil }
             return
         }
@@ -640,6 +728,7 @@ struct TripTracker {
         stopsFelt = 0; quietRun = 0; stopTimes = []; quietStartTs = nil
         timeline.rideAssumed = false
         detector.standDown()
+        motionHMM.resetAfterFalseRide(since: last.ts)
         motionState = detector.state
         firstMotionTs = nil                  // the grace period runs again from here
     }
@@ -711,6 +800,7 @@ struct TripTracker {
         afterAlight = false
         stopsFelt = 0; quietRun = 0; stopTimes = []; quietStartTs = nil
         detector.assumeRiding(since: dep)
+        motionHMM.markRidingStarted()
         motionState = detector.state
         if firstMotionTs == nil { firstMotionTs = now - startGraceSec }
         anchorRide()
@@ -817,7 +907,11 @@ struct TripTracker {
         timeline.boarded.removeAll { $0.leg > ridden }
         afterAlight = false; alightedAll = false; boardingPending = false; refineUntil = nil
         stopsFelt = 0; quietRun = 0; stopTimes = []; quietStartTs = nil
-        if let dep = timeline.events.last?.ts { detector.assumeRiding(since: dep); motionState = detector.state }
+        if let dep = timeline.events.last?.ts {
+            detector.assumeRiding(since: dep)
+            motionHMM.markRidingStarted()
+            motionState = detector.state
+        }
     }
 
     /// Rides on the record so far (felt, named or assumed pull-aways).
@@ -881,6 +975,8 @@ struct TripTracker {
         let alis = timeline.events.indices.filter { timeline.events[$0].kind == .alighted }
         guard deps.indices.contains(k), alis.indices.contains(k), alis[k] > deps[k] else { return }
         let depTs = timeline.events[deps[k]].ts
+        let aliTs = timeline.events[alis[k]].ts
+        motionHMM.dropStops(from: depTs, to: aliTs)
         if k == 0 {
             // before the first real ride, steps are the way to the platform, not a change between trains
             let upTo = walkAtDeparture.indices.contains(1) ? walkAtDeparture[1] : timeline.walkingSecondsBetweenTrains
@@ -907,6 +1003,7 @@ struct TripTracker {
             phase = .atStation; afterAlight = false; arriveAnchor = nil
             if !timeline.platformObserved { timeline.platformTs = nil }
             stopsFelt = 0; quietRun = 0; stopTimes = []; quietStartTs = nil
+            motionHMM.resetAfterFalseRide(since: depTs)
             if detector.state == .riding { detector.standDown(); motionState = detector.state }
         }
     }

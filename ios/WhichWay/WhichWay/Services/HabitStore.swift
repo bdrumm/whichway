@@ -8,8 +8,10 @@ import Observation
 @Observable
 final class HabitStore {
     static let shared = HabitStore()
+    private static let profileDefaultsKey = "personalRideProfile"
     private(set) var habits: Habits
     private(set) var routes: RouteHabits
+    private(set) var profile: PersonalRideProfile
     @ObservationIgnored private let file: URL
     @ObservationIgnored private let routesFile: URL
 
@@ -21,8 +23,51 @@ final class HabitStore {
         habits = (try? Data(contentsOf: f)).flatMap { try? JSONDecoder().decode(Habits.self, from: $0) } ?? Habits()
         file = f
         let rf = dir.appendingPathComponent("routes.json")
-        routes = (try? Data(contentsOf: rf)).flatMap { try? JSONDecoder().decode(RouteHabits.self, from: $0) } ?? RouteHabits()
+        let loadedRoutes = (try? Data(contentsOf: rf)).flatMap { try? JSONDecoder().decode(RouteHabits.self, from: $0) } ?? RouteHabits()
+        routes = loadedRoutes
         routesFile = rf
+        if let data = UserDefaults.standard.data(forKey: Self.profileDefaultsKey),
+           let decoded = try? JSONDecoder().decode(PersonalRideProfile.self, from: data),
+           (!decoded.records.isEmpty || loadedRoutes.rides.isEmpty) {
+            profile = decoded
+        } else if !loadedRoutes.rides.isEmpty {
+            let migrated = PersonalRideProfile.fromRouteHabits(loadedRoutes)
+            profile = migrated
+            if let data = try? JSONEncoder().encode(migrated) {
+                UserDefaults.standard.set(data, forKey: Self.profileDefaultsKey)
+            }
+        } else {
+            profile = PersonalRideProfile()
+        }
+    }
+
+    private func saveProfile() {
+        if let data = try? JSONEncoder().encode(profile) {
+            UserDefaults.standard.set(data, forKey: Self.profileDefaultsKey)
+        }
+    }
+
+    /// Context-aware corridor prior for `(origin, dest)` at `now`.
+    func corridorPrior(origin: String, dest: String, now: Double) -> CorridorPrior {
+        let w = HabitStore.when(now)
+        return profile.corridorPrior(origin: origin, dest: dest, hour: w.hour, weekday: w.weekday, now: now)
+    }
+
+    /// Learned per-route feed-lag shrinkage offsets (seconds) for seeding `RideSession.personalRouteLagOffset`.
+    var routeLagOffsets: [String: Double] {
+        var out: [String: Double] = [:]
+        for route in profile.routeLagOffsets.keys {
+            let off = profile.routeLagOffsetSec(route: route)
+            if off != 0 { out[route] = off }
+        }
+        return out
+    }
+
+    /// Learn corridor history, transfer walk/altitude signatures, and per-route lag residuals from a finished trip.
+    func learnRideProfile(_ t: TripTimeline, transferAbsAltitudeM: Double?, routeLagObs: [(route: String, lagSec: Double)]) {
+        if profile.learn(from: t, timeZone: Fmt.ny, transferAbsAltitudeM: transferAbsAltitudeM, routeLagObs: routeLagObs) {
+            saveProfile()
+        }
     }
 
     /// A finished trip's lines, where the phone settled them.
@@ -61,10 +106,16 @@ final class HabitStore {
         return habits.likelyTrip(hour: w.hour, weekday: w.weekday, lat: lat, lon: lon)
     }
 
+    func resetRouteHabits() {
+        routes = RouteHabits()
+        profile = PersonalRideProfile()
+        try? FileManager.default.removeItem(at: routesFile)
+        UserDefaults.standard.removeObject(forKey: Self.profileDefaultsKey)
+    }
+
     func reset() {
         habits = Habits()
-        routes = RouteHabits()
         try? FileManager.default.removeItem(at: file)
-        try? FileManager.default.removeItem(at: routesFile)
+        resetRouteHabits()
     }
 }

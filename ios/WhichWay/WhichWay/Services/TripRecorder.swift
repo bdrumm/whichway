@@ -31,6 +31,14 @@ final class TripRecorder {
     private(set) var changedEarly: ChangedEarly?
     /// The rider's notes on the route in progress (`DevNote`), as on its record.
     private(set) var devNotes: [DevNote] = []
+    /// Latest joint multi-leg trajectory posterior, mirrored from `RideSession`.
+    private(set) var activeTrajectory: TrajectoryPosterior?
+    /// Active per-leg arrival calibrator, mirrored from `RideSession`.
+    private(set) var calibrator = OnlineTripCalibrator()
+    /// Forward-filtered on-train probability from `RideMotionHMM`.
+    private(set) var onTrainProbability = 0.0
+    /// Active unreported tunnel/station hold duration (seconds).
+    private(set) var offlineHoldSec = 0.0
 
     @ObservationIgnored private var session = RideSession()
     @ObservationIgnored private let sampler = MotionSampler()
@@ -82,6 +90,8 @@ final class TripRecorder {
     func begin(_ start: TripTimeline, distanceToOriginM: Double?, observation: TripObservation?, legs: [LegPlan] = [], now: Double,
                firstRunSec: Double? = nil) {
         if tracker != nil { end(by: "changed", api: nil, now: now) }
+        session.corridorPrior = HabitStore.shared.corridorPrior(origin: start.originStation, dest: start.destStation, now: now)
+        session.personalRouteLagOffset = HabitStore.shared.routeLagOffsets
         session.begin(start, distanceToOriginM: distanceToOriginM, legs: legs, now: now, firstRunSec: firstRunSec)
         endReason = nil
         devNotes = []
@@ -101,9 +111,15 @@ final class TripRecorder {
         publish()
     }
 
-    func location(ts: Double, toOriginM: Double?, toDestM: Double?, now: Double, coordinate: (lat: Double, lon: Double)? = nil, accuracyM: Double? = nil) {
-        session.location(ts: ts, toOriginM: toOriginM, toDestM: toDestM, now: now, coordinate: coordinate, accuracyM: accuracyM)
+    func location(ts: Double, toOriginM: Double?, toDestM: Double?, now: Double, coordinate: (lat: Double, lon: Double)? = nil, accuracyM: Double? = nil,
+                  speedMps: Double? = nil, courseDeg: Double? = nil, floorLevel: Int? = nil) {
+        session.location(ts: ts, toOriginM: toOriginM, toDestM: toDestM, now: now, coordinate: coordinate, accuracyM: accuracyM,
+                         speedMps: speedMps, courseDeg: courseDeg, floorLevel: floorLevel)
         publish()
+    }
+
+    func setEarlyTransferCandidates(_ changes: [EarlyChange]) {
+        session.setEarlyTransferCandidates(changes)
     }
 
     func updateForecast(boardTs: Double?, arriveTs: Double?, now: Double) {
@@ -237,6 +253,13 @@ final class TripRecorder {
         if changedEarly != session.changedEarly { changedEarly = session.changedEarly }
         let ec = session.earlyChange
         if ec?.change != earlyChange?.change || ec?.alightTs != earlyChange?.alightTs { earlyChange = ec }
+        let traj = session.activeTrajectory
+        if traj?.bestHypothesis != activeTrajectory?.bestHypothesis
+            || abs((traj?.confidence ?? -1) - (activeTrajectory?.confidence ?? -1)) > 0.01 {
+            activeTrajectory = traj
+        }
+        let cal = session.calibratedArrivalContext
+        if calibrator != cal { calibrator = cal }
         guard let t = tracker else { return }
         if phase != t.phase { phase = t.phase }
         if motionState != t.motionState { motionState = t.motionState }
@@ -244,6 +267,10 @@ final class TripRecorder {
         walkMeters = t.timeline.walkMeters
         rideAssumed = t.timeline.rideAssumed
         if boardingPending != t.boardingPending { boardingPending = t.boardingPending }
+        let p = (t.onTrainProbability * 100).rounded() / 100
+        if onTrainProbability != p { onTrainProbability = p }
+        let hold = t.offlineHoldElapsedSec(now: session.lastNow ?? Date().timeIntervalSince1970).rounded()
+        if offlineHoldSec != hold { offlineHoldSec = hold }
         endReason = t.timeline.endedBy
     }
 
@@ -252,15 +279,24 @@ final class TripRecorder {
     @discardableResult
     func end(by: String, api: URL?, now: Double) -> TripTimeline? {
         sampler.stop()
+        let transferAlt = session.transferAbsAltitudeM
+        let lagObs = session.observedRouteLags
         guard let tl = session.end(by: by, now: now) else { return nil }
         publish()
         phase = nil
         motionState = .unknown
         boardingPending = false
         devNotes = []
+        activeTrajectory = nil
+        calibrator = OnlineTripCalibrator()
+        onTrainProbability = 0.0
+        offlineHoldSec = 0.0
         endReason = tl.endedBy
         PersonalModelStore.shared.learn(tl)
-        if PersonalModelStore.shared.optIn { HabitStore.shared.learnRide(tl) }
+        if PersonalModelStore.shared.optIn {
+            HabitStore.shared.learnRide(tl)
+            HabitStore.shared.learnRideProfile(tl, transferAbsAltitudeM: transferAlt, routeLagObs: lagObs)
+        }
         Telemetry.shared.endTrip(timeline: tl, api: api)
         MotionTrace.shared.end(tl)
         return tl

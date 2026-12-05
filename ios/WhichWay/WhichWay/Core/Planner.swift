@@ -176,7 +176,7 @@ func pathTrips(boards: [String: LineBoard], schedule: ClientSchedule, option: Pa
 /// the feed (offline underground) is followed from what the departure log kept of it, so the leg in hand is never left
 /// showing the train of the leg before (Oct 21: "On the A" on the F from W 4 St).
 func ridingItinerary(boards: [String: LineBoard], schedule: ClientSchedule, option: PathOption, leg: Int, boarded c: BoardingCandidate, now: Double,
-                     departedTs: Double? = nil) -> Itinerary? {
+                     departedTs: Double? = nil, calibrator: OnlineTripCalibrator? = nil, clientModel: ClientModel? = nil) -> Itinerary? {
     guard option.legs.indices.contains(leg), let ix = option.legs[leg].idx[c.key] else { return nil }
     let run = schedule.lines[c.key]?.runBetween(ix.from, ix.to).map(Double.init)
     let t = boards[c.key]?.trains.first(where: { $0.id == c.trainId }) ?? keptTrain(c)
@@ -191,6 +191,26 @@ func ridingItinerary(boards: [String: LineBoard], schedule: ClientSchedule, opti
     var a = TripCandidate(train: t, key: c.key, boardTs: board, arriveTs: arriveTs, rideSec: arriveTs - board, schedRideSec: run, stopsToOrigin: 0)
     if let pt = t.pred?.point(at: ix.to) { a.arriveLoTs = at(pt.loTs); a.arriveHiTs = at(pt.hiTs); a.arriveSource = pt.source }
     a.feedArriveTs = t.feedPoints?.first(where: { $0.idx == ix.to }).map { at($0.ts) }
+    if let cal = calibrator {
+        let adj = cal.adjustArrival(
+            baseArriveTs: a.arriveTs,
+            baseLoTs: a.arriveLoTs,
+            baseHiTs: a.arriveHiTs,
+            feedArriveTs: a.feedArriveTs,
+            now: now,
+            clientModel: clientModel,
+            route: t.route
+        )
+        a.arriveTs = adj.arriveTs
+        a.rideSec = max(1, a.arriveTs - a.boardTs)
+        if a.arriveLoTs != nil || adj.source == "onboard-hold" || adj.source == "onboard-stops" {
+            a.arriveLoTs = adj.loTs
+            a.arriveHiTs = adj.hiTs
+        }
+        if adj.source == "onboard-hold" || adj.source == "onboard-stops" {
+            a.arriveSource = adj.source
+        }
+    }
     let sched = Double(option.schedSec)
     if leg == option.legs.count - 1 {
         return Itinerary(legs: [a], boardTs: board, arriveTs: a.arriveTs, totalSec: a.arriveTs - now, walkSec: 0, waitAtTransferSec: nil, connectionMarginSec: nil,

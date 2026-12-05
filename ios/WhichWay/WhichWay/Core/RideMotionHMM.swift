@@ -51,12 +51,17 @@ struct MotionInput: Codable, Equatable {
         self.stepCadence = stepCadence
     }
 
-    /// Works identically before and after `MotionSecond` carries optional telemetry fields.
+    /// Forwards all 4 core motion channels plus optional 5 hardware telemetry channels.
     init(_ m: MotionSecond) {
         self.ts = m.ts
         self.stepEnergy = m.stepEnergy
         self.pushG = m.pushG
         self.shakeG = m.shakeG
+        self.gyroRMS = m.gyroRMS
+        self.pushCoherence = m.pushCoherence
+        self.trainBandRatio = m.trainBandRatio
+        self.relAltitudeM = m.relAltitudeM
+        self.stepCadence = m.stepCadence
     }
 }
 
@@ -332,6 +337,50 @@ struct RideMotionHMM: Equatable {
         guard let stand = isCurrentlyStandingAtStation(now: now),
               stand.elapsedSec >= offlineHoldThresholdSec else { return 0.0 }
         return stand.elapsedSec
+    }
+
+    /// Clear active push-episode and standing-hold trackers between rides while preserving the online noise floor,
+    /// detected stop history, and barometer shifts.
+    mutating func resetPushEpisodeAndStanding() {
+        curPushStartTs = nil
+        curPushLastTs = nil
+        curPushCount = 0
+        curPushConfirmed = false
+        lastConfirmedPushEndTs = nil
+        standingSinceTs = nil
+        standingShakeCeiling = nil
+        standingBreakRun = 0
+    }
+
+    /// Mark that a ride is active (manual boarding, location boarding, or resumed ride), preserving the online
+    /// noise floor and trip history while resetting any stale standing-hold timer.
+    mutating func markRidingStarted() {
+        resetPushEpisodeAndStanding()
+        hasSeenTrainPush = true
+    }
+
+    /// Reset ride state after a withdrawn/false departure (`notOnTrain`), removing stops emitted since `sinceTs`
+    /// while preserving the rolling noise floor and barometer shifts.
+    mutating func resetAfterFalseRide(since sinceTs: Double?) {
+        resetPushEpisodeAndStanding()
+        if let s = sinceTs {
+            detectedStops.removeAll { $0.startTs >= s - 1.0 }
+            clearPushTimes.removeAll { $0 >= s - 1.0 }
+        }
+        hasSeenTrainPush = false
+        stateProbs = [0.70, 0.15, 0.05, 0.05, 0.05]
+        onTrainProbability = 0.0
+        hasInitializedOnTrain = false
+    }
+
+    /// Remove stops and pushes belonging to a withdrawn ride `[fromTs, toTs]` (or `>= fromTs` when `toTs == nil`).
+    mutating func dropStops(from fromTs: Double, to toTs: Double? = nil) {
+        detectedStops.removeAll { s in
+            s.startTs >= fromTs - 1.0 && (toTs == nil || s.startTs <= toTs! + 1.0)
+        }
+        clearPushTimes.removeAll { t in
+            t >= fromTs - 1.0 && (toTs == nil || t <= toTs! + 1.0)
+        }
     }
 
     /// Feed a legacy `MotionSecond` (convenience wrapper).
