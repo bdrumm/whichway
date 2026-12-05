@@ -304,8 +304,16 @@ def build_features_duckdb(
             m_df = m_df[(m_df["lateness_sec"] > -900.0) & (m_df["lateness_sec"] < 5400.0)].copy()
         else:
             from mta_delay_insights.analysis.schedule_match import service_date_of
-            sds = [service_date_of(float(t), s) for t, s in zip(a["arrival_ts"], a.get("start_date", [None] * len(a)))]
+            starts = a["start_date"] if "start_date" in a.columns else [None] * len(a)
+            sds = [service_date_of(float(t), s, tid) for t, s, tid in zip(a["arrival_ts"], starts, a["trip_id"])]
             a["service_date"] = [d.isoformat() for d in sds]
+            # Disambiguate legacy archive cross-day trip_key collisions when corrected service_date != stamped start_date
+            if "source" in a.columns:
+                raw_sd = a["start_date"].astype(str) if "start_date" in a.columns else pd.Series("", index=a.index)
+                cor_sd = pd.Series([d.strftime("%Y%m%d") for d in sds], index=a.index)
+                fix_key = (a["source"].astype(str) == "subwaydata") & (raw_sd.str.len() == 8) & (raw_sd != cor_sd)
+                if fix_key.any():
+                    a.loc[fix_key, "trip_key"] = cor_sd.loc[fix_key] + "|" + a.loc[fix_key, "trip_id"].astype(str)
             a["suffix"] = a["trip_id"].map(rt_trip_suffix)
             a["stem"] = a["trip_id"].map(rt_trip_stem)
             sched_cache = _sched_cache if _sched_cache is not None else {}

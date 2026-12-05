@@ -29,10 +29,13 @@ def service_date_of(arrival_ts: float, start_date: str | None, trip_id: str | No
         # static GTFS schedules them on the previous service day (24:01+); shift back when arriving 00:00-06:00.
         if trip_id is not None:
             orig = origin_time_seconds(str(trip_id))
-            if orig is not None and orig >= 86400:
+            if orig is not None:
                 local = datetime.fromtimestamp(float(arrival_ts), NY_TZ)
-                if local.date() == sd and local.hour < 6:
+                if orig >= 86400 and local.date() == sd and local.hour < 6:
                     return sd - timedelta(days=1)
+                # Legacy subwaydata archive partitions stamped file date D on 00:00-05:59 trips of D+1
+                if orig < 21600 and local.date() == sd + timedelta(days=1) and local.hour < 7:
+                    return sd + timedelta(days=1)
         return sd
     # Fall back: service day rolls over at 03:00 local, like MTA operations.
     local = datetime.fromtimestamp(float(arrival_ts), NY_TZ) - timedelta(hours=3)
