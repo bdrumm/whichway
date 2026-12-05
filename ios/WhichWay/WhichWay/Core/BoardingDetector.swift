@@ -1,7 +1,7 @@
 import Foundation
 
 /// One second of the phone's motion, summarised on the phone. Raw sensor samples never leave the sampler.
-struct MotionSecond: Equatable {
+struct MotionSecond: Codable, Equatable, Sendable {
     var ts: Double
     /// Variance of the vertical user acceleration (g²): walking is a steady step rhythm, about 0.02 and up.
     var stepEnergy: Double
@@ -10,6 +10,18 @@ struct MotionSecond: Equatable {
     var pushG: Double
     /// RMS of the horizontal user acceleration about its mean (g): rolling stock shakes, 0.02 to 0.06.
     var shakeG: Double
+    /// RMS rotation rate (rad/s): a real train push has low rotation, while phone handling or pocket jostle is high.
+    var gyroRMS: Double? = nil
+    /// Directional alignment of horizontal acceleration in [0, 1]: `|mean(horiz)| / max(mean(|horiz|), 1e-6)`.
+    /// Sustained train acceleration/braking aligns along one axis (> 0.65); random rattle cancels out (< 0.35).
+    var pushCoherence: Double? = nil
+    /// Ratio in [0, 1] of 4–12 Hz rail/car vibration power to total (1.2–3.0 Hz walk + 4–12 Hz rail) dynamic power.
+    var trainBandRatio: Double? = nil
+    /// Barometric relative altitude (m) since route start (`CMAltimeter`): station entry (-6..-18 m), exit (+6..+18 m),
+    /// and multi-level mezzanine transfers (>= 3 m) vs cross-platform transfers (< 1.5 m).
+    var relAltitudeM: Double? = nil
+    /// Live pedometer step cadence in steps/sec (`CMPedometer`) when authorized and available.
+    var stepCadence: Double? = nil
 }
 
 enum MotionState: String, Codable { case unknown, walking, still, riding }
