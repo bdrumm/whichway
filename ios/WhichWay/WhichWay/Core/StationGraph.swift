@@ -194,6 +194,8 @@ struct PathTransfer {
     var stop2: String
     var station: String
     var walkSec: Int
+    /// Learned personal margin for this transfer in seconds when known from the rider's own trips; nil otherwise.
+    var learnedSec: Int? = nil
 
     /// The two lines call at the very same stop: the same platform, or the one across it (the F and the A/C at Jay
     /// St, the 2 and the 3 at Wall St). The kind of change, whatever time the rider's own changes have taught.
@@ -210,8 +212,13 @@ struct PathTransfer {
     /// The two platforms, as the rider's own changes are learned by: "<stop off>><stop on>" (parent stops).
     var stopsKey: String { "\(parentOf(stop))>\(parentOf(stop2))" }
 
-    /// "across the platform" or "3:00 walk".
-    var kindText: String { acrossPlatform ? "across the platform" : "\(Fmt.mmss(Double(walkSec))) walk" }
+    /// "your usual 0:18 across" when learned, else "across the platform" or "3:00 walk".
+    var kindText: String {
+        if let l = learnedSec {
+            return acrossPlatform ? "your usual \(Fmt.mmss(Double(l))) across" : "your usual \(Fmt.mmss(Double(l))) walk"
+        }
+        return acrossPlatform ? "across the platform" : "\(Fmt.mmss(Double(walkSec))) walk"
+    }
 }
 
 /// How a change is timed.

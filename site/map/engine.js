@@ -275,3 +275,192 @@ export function routeHealth(E) {
 
 export const ROUTE_ORDER = ["1", "2", "3", "4", "5", "6", "7", "A", "C", "E", "B", "D", "F", "M", "G", "J", "Z", "L", "N", "Q", "R", "W", "GS", "FS", "H", "SI"];
 export const routeSort = (a, b) => (ROUTE_ORDER.indexOf(a) + 1 || 99) - (ROUTE_ORDER.indexOf(b) + 1 || 99) || a.localeCompare(b);
+
+// ---------------------------------------------------------------- exact bimodal transfer risk & arrive-by calculator
+export const Z90 = 1.2815515655446004;
+export const SQRT_2PI = 2.5066282746310002;
+export const RISK_LAMBDA = 0.30;
+const DEFAULT_FALLBACK_HW_SEC = 480;
+
+/** Abramowitz & Stegun 7.1.26 error function approximation (max abs error < 1.5e-7). */
+export function erf(x) {
+  const sign = x < 0 ? -1 : 1;
+  const ax = Math.abs(x);
+  const t = 1 / (1 + 0.3275911 * ax);
+  const y = 1 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * Math.exp(-ax * ax);
+  return sign * y;
+}
+
+export function normalCDF(x) {
+  return 0.5 * (1 + erf(x / Math.SQRT2));
+}
+
+/** Asymmetric two-piece normal leg arrival window (p10, p50, p90), matching Swift `LegWindow`. */
+export function legWindow(p10, p50, p90) {
+  const lo = Math.min(p10 ?? p50, p50);
+  const hi = Math.max(p90 ?? p50, p50);
+  const sigmaMinus = Math.max(0, (p50 - lo) / Z90);
+  const sigmaPlus = Math.max(0, (hi - p50) / Z90);
+  const mean = p50 + (sigmaPlus - sigmaMinus) / SQRT_2PI;
+  const cdf = (x, extraStd = 0) => {
+    const base = x <= p50 ? sigmaMinus : sigmaPlus;
+    const sigma = Math.hypot(base, Math.max(0, extraStd));
+    if (sigma <= 1e-9) return x < p50 ? 0 : 1;
+    return normalCDF((x - p50) / sigma);
+  };
+  const shifted = delta => legWindow(lo + delta, p50 + delta, hi + delta);
+  return { p10: lo, p50, p90: hi, sigmaMinus, sigmaPlus, mean, cdf, shifted };
+}
+
+function mixtureQuantile(components, q) {
+  if (!components.length) return 0;
+  let lo = Infinity, hi = -Infinity;
+  for (const c of components) {
+    lo = Math.min(lo, c.arrive.p10 - 6 * Math.max(c.arrive.sigmaMinus, 30));
+    hi = Math.max(hi, c.arrive.p90 + 6 * Math.max(c.arrive.sigmaPlus, 30));
+  }
+  const cdf = x => components.reduce((s, c) => s + c.prob * c.arrive.cdf(x), 0);
+  for (let i = 0; i < 56; i++) {
+    const mid = 0.5 * (lo + hi);
+    if (cdf(mid) < q) lo = mid; else hi = mid;
+  }
+  return 0.5 * (lo + hi);
+}
+
+/** Exact joint bimodal transfer-catch & arrival distribution matching Swift `TransferRisk.evaluate`. */
+export function evaluateTransferRisk({ leg1Arrive, walkSec = 0, walkStdSec = 0, standingCatchSec = 0, connections = [], fallbackHeadwaySec = null }) {
+  const sorted = [...connections].sort((a, b) => a.boardTs - b.boardTs);
+  if (!sorted.length) return null;
+  const ready = leg1Arrive.shifted(Math.max(0, walkSec));
+  const wStd = Math.max(0, walkStdSec);
+  const grace = Math.max(0, standingCatchSec);
+
+  const probs = [];
+  let prevCum = 0;
+  for (const c of sorted) {
+    const deadline = c.boardTs + grace;
+    const extraStd = Math.hypot(wStd, Math.max(0, c.boardStdSec || 0));
+    const cum = Math.max(prevCum, Math.min(1, ready.cdf(deadline, extraStd)));
+    probs.push(Math.max(0, cum - prevCum));
+    prevCum = cum;
+  }
+  const missAll = Math.max(0, 1 - prevCum);
+
+  let inferredHw = fallbackHeadwaySec && fallbackHeadwaySec > 0 ? fallbackHeadwaySec : 0;
+  if (!inferredHw) {
+    if (sorted.length >= 2) {
+      const gaps = [];
+      for (let i = 1; i < sorted.length; i++) {
+        const g = sorted[i].boardTs - sorted[i - 1].boardTs;
+        if (g > 30) gaps.push(g);
+      }
+      gaps.sort((a, b) => a - b);
+      inferredHw = gaps.length ? gaps[Math.floor(gaps.length / 2)] : DEFAULT_FALLBACK_HW_SEC;
+    } else {
+      inferredHw = DEFAULT_FALLBACK_HW_SEC;
+    }
+  }
+
+  const components = [];
+  for (let i = 0; i < sorted.length; i++) {
+    if (probs[i] > 0) components.push({ prob: probs[i], arrive: sorted[i].arrive });
+  }
+  if (missAll > 1e-12) {
+    const last = sorted[sorted.length - 1];
+    components.push({ prob: missAll, arrive: last.arrive.shifted(inferredHw) });
+  }
+  const totalP = components.reduce((s, c) => s + c.prob, 0);
+  if (totalP > 0) for (const c of components) c.prob /= totalP;
+
+  const expectedArriveTs = components.reduce((s, c) => s + c.prob * c.arrive.mean, 0);
+  const p10ArriveTs = mixtureQuantile(components, 0.1);
+  const p50ArriveTs = mixtureQuantile(components, 0.5);
+  const p90ArriveTs = mixtureQuantile(components, 0.9);
+  const firstArr = sorted[0].arrive.p50;
+  const missBranchArriveTs = sorted.length >= 2
+    ? Math.max(sorted[1].arrive.p50, firstArr + Math.max(0, sorted[1].boardTs - sorted[0].boardTs))
+    : firstArr + inferredHw;
+  const missPenaltySec = Math.max(0, missBranchArriveTs - firstArr);
+  const catchFirstProb = probs[0] ?? 0;
+
+  return {
+    catchProbabilities: probs,
+    catchProb: catchFirstProb,
+    missAllProb: missAll,
+    expectedArriveTs,
+    p10ArriveTs: Math.min(p10ArriveTs, p50ArriveTs),
+    p50ArriveTs,
+    p90ArriveTs: Math.max(p90ArriveTs, p50ArriveTs),
+    missPenaltySec,
+    missBranchArriveTs: missPenaltySec > 0 ? missBranchArriveTs : null,
+    showsMissBranch: catchFirstProb < 0.90 && missPenaltySec >= 180 && missPenaltySec > 0,
+    components,
+    arriveByProb(deadlineTs) {
+      const p = components.reduce((s, c) => s + c.prob * c.arrive.cdf(deadlineTs), 0);
+      return Math.min(Math.max(p, 0), 1);
+    },
+  };
+}
+
+/** Risk-adjusted ranking objective J(path) = E[A] + lambda * (Q_0.9(A) - E[A]). */
+export function riskAdjustedTs(risk, fallbackArriveTs, lambda = RISK_LAMBDA) {
+  if (!risk) return fallbackArriveTs;
+  return risk.expectedArriveTs + lambda * Math.max(0, risk.p90ArriveTs - risk.expectedArriveTs);
+}
+
+/** Direct-ride arrival risk wrapper matching `evaluateTransferRisk` output shape. */
+export function directArrivalRisk(p10, p50, p90) {
+  const w = legWindow(p10, p50, p90);
+  return {
+    catchProbabilities: [1],
+    catchProb: 1,
+    missAllProb: 0,
+    expectedArriveTs: w.mean,
+    p10ArriveTs: w.p10,
+    p50ArriveTs: w.p50,
+    p90ArriveTs: w.p90,
+    missPenaltySec: 0,
+    missBranchArriveTs: null,
+    showsMissBranch: false,
+    components: [{ prob: 1, arrive: w }],
+    arriveByProb(deadlineTs) { return Math.min(Math.max(w.cdf(deadlineTs), 0), 1); },
+  };
+}
+
+/** General Arrive-By (90% safe) calculator for ANY origin–destination pair: uses live bimodal itineraries when the
+ *  deadline is within the live horizon, else computes a 90%-safe scheduled + tail budget. */
+export function computeArriveByPlan({ entries, deadlineTs, now, targetProb = 0.90 }) {
+  if (deadlineTs == null || !entries || !entries.length) return null;
+  const liveCandidates = [];
+  for (const entry of entries) {
+    for (const item of entry.itineraries || []) {
+      const prob = item.risk ? item.risk.arriveByProb(deadlineTs) : (item.it.arrive_ts <= deadlineTs ? 1 : 0);
+      liveCandidates.push({ entry, item, prob });
+    }
+  }
+  const latestLiveArrive = liveCandidates.reduce((m, c) => Math.max(m, c.item.it.arrive_ts), 0);
+  // If the deadline is well beyond all live trains (> 30 min past the last live arrival, or no live trains),
+  // compute a 90%-safe schedule + uncertainty budget across every option.
+  if (!liveCandidates.length || deadlineTs > latestLiveArrive + 1800) {
+    const budgets = entries.map(e => {
+      const o = e.o;
+      const hw1 = e.hw1Sec || 480;
+      const hw2 = o.legs.length > 1 ? (e.hw2Sec || 480) : 0;
+      const typical = 0.5 * hw1 + o.sched_sec + 0.5 * hw2;
+      // 90% budget: p90 waits (~0.9*hw1 + 0.9*hw2) + scheduled ride + 18% tail cushion (+ 2 min transfer risk if 2 legs)
+      const budget = 0.9 * hw1 + o.sched_sec * 1.18 + 0.9 * hw2 + (o.legs.length > 1 ? 120 : 0);
+      return { entry: e, typicalSec: typical, budgetSec: budget, leaveByTs: deadlineTs - budget };
+    }).sort((a, b) => a.budgetSec - b.budgetSec);
+    const best = budgets[0];
+    return { mode: "schedule", deadlineTs, targetProb, prob: targetProb, leaveByTs: best.leaveByTs, budgetSec: best.budgetSec, typicalSec: best.typicalSec, option: best.entry.o };
+  }
+  // Live horizon: prefer the latest-departing itinerary that still meets `targetProb` (90% safe);
+  // if none reaches 90%, return the highest-probability itinerary (breaking ties by earliest risk-adjusted arrival).
+  const safe = liveCandidates.filter(c => c.prob >= targetProb).sort((a, b) => b.item.it.board_ts - a.item.it.board_ts || b.prob - a.prob);
+  if (safe.length) {
+    const pick = safe[0];
+    return { mode: "live", meetsTarget: true, deadlineTs, targetProb, prob: pick.prob, leaveByTs: pick.item.it.board_ts, option: pick.entry.o, itinerary: pick.item.it, risk: pick.item.risk };
+  }
+  const bestShot = [...liveCandidates].sort((a, b) => b.prob - a.prob || (a.item.score - b.item.score))[0];
+  return { mode: "live", meetsTarget: false, deadlineTs, targetProb, prob: bestShot.prob, leaveByTs: bestShot.item.it.board_ts, option: bestShot.entry.o, itinerary: bestShot.item.it, risk: bestShot.item.risk };
+}

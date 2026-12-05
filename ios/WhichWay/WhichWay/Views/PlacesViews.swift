@@ -150,6 +150,20 @@ struct PaceSection: View {
     @Environment(DataService.self) private var data
     private var pace: PersonalModelStore { PersonalModelStore.shared }
 
+    private var learnedTransfers: [(name: String, stat: PaceStat)] {
+        pace.model.transfer
+            .filter { $0.value.n > 0 }
+            .map { (name: $0.key, stat: $0.value) }
+            .sorted { $0.name < $1.name }
+    }
+
+    private var learnedAccess: [(id: String, name: String, stat: PaceStat)] {
+        pace.model.access
+            .filter { $0.value.n > 0 }
+            .map { (id: $0.key, name: data.index?.station($0.key)?.name ?? $0.key, stat: $0.value) }
+            .sorted { $0.name < $1.name }
+    }
+
     var body: some View {
         Section("Learn my pace") {
             Toggle("Learn how long my trips really take", isOn: Binding(get: { pace.optIn }, set: { pace.setOptIn($0) }))
@@ -159,10 +173,29 @@ struct PaceSection: View {
                 LabeledContent("Learned so far", value: pace.summary)
                 if pace.model.accessDefault.n > 0 { LabeledContent("Street to platform", value: "about \(Int((pace.model.accessDefault.mean / 60).rounded())) min on average") }
                 if pace.model.transferDefault.n > 0 { LabeledContent("Changing trains", value: "about \(Fmt.mmss(pace.model.transferDefault.mean)) walking") }
+                if !learnedTransfers.isEmpty {
+                    DisclosureGroup("Learned transfers (\(learnedTransfers.count))") {
+                        ForEach(learnedTransfers, id: \.name) { item in
+                            LabeledContent(item.name, value: "\(Fmt.mmss(item.stat.mean)) (\(item.stat.n) trip\(item.stat.n == 1 ? "" : "s"))")
+                                .font(.caption)
+                        }
+                    }
+                }
+                if !learnedAccess.isEmpty {
+                    DisclosureGroup("Street to platform by station (\(learnedAccess.count))") {
+                        ForEach(learnedAccess, id: \.id) { item in
+                            LabeledContent(item.name, value: "\(Fmt.mmss(item.stat.mean)) (\(item.stat.n) trip\(item.stat.n == 1 ? "" : "s"))")
+                                .font(.caption)
+                        }
+                    }
+                }
                 let habits = HabitStore.shared.habits
-                LabeledContent("Trips noticed", value: "\(habits.uses.count)")
-                Button("Forget what it learned", role: .destructive) { pace.reset(); HabitStore.shared.reset() }
-                    .disabled(pace.model.trips == 0 && habits.uses.isEmpty)
+                let routeRides = HabitStore.shared.routes.rides.count
+                LabeledContent("Trips noticed", value: "\(habits.uses.count)\(routeRides > 0 ? " · \(routeRides) rides" : "")")
+                Button("Reset pace", role: .destructive) { pace.reset() }
+                    .disabled(pace.model.trips == 0 && pace.model.access.isEmpty && pace.model.transfer.isEmpty)
+                Button("Reset route habits", role: .destructive) { HabitStore.shared.reset() }
+                    .disabled(habits.uses.isEmpty && routeRides == 0)
             }
         }
     }

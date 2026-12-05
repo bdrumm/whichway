@@ -72,6 +72,16 @@ struct PersonalModel: Codable, Equatable {
         return max(scheduled, Int(s.mean.rounded()))
     }
 
+    /// Learned transfer seconds for this specific change when backed by at least two of the rider's trips;
+    /// nil while the planner is still relying on the timetable or platform-distance estimate.
+    func learnedTransferSec(station: String, stops: String, acrossPlatform: Bool) -> Int? {
+        if let s = transferPair?[PersonalModel.pairKey(station: station, stops: stops)], s.n >= 2 {
+            return Int(max(PersonalModel.transferFloorSec, s.mean).rounded())
+        }
+        guard !acrossPlatform, let s = transfer[station], s.n >= 2 else { return nil }
+        return Int(max(PersonalModel.transferFloorSec, s.mean).rounded())
+    }
+
     func placeToStationSec(place: String, station: String) -> Double? {
         guard let s = placeToStation["\(place)|\(station)"], s.n > 0 else { return nil }
         return s.mean
@@ -127,4 +137,56 @@ struct PersonalModel: Codable, Equatable {
         if any { trips += 1; lastLearnedTs = t.endedTs }
         return any
     }
+}
+
+/// Proactive walking guidance to the origin station: "Leave by HH:MM (in N min)", flagging slack under 2 min.
+struct WalkAdvice: Equatable {
+    var text: String
+    /// True when slack before leaving is under 2 minutes (amber highlight).
+    var tight: Bool
+    var leaveByTs: Double?
+    var slackSec: Double?
+}
+
+/// Pure leave-by walk copy for a rider approaching `originId`, tested in `WhichWayCoreTests`.
+func walkAdvice(
+    meters: Double,
+    walkSpeedMPerMin: Double,
+    accessSec: Double,
+    placeName: String?,
+    placeUsualSec: Double?,
+    boardTs: Double?,
+    now: Double
+) -> WalkAdvice {
+    let speed = max(30.0, walkSpeedMPerMin)
+    let walkSec = placeUsualSec ?? (meters / speed * 60.0 + accessSec)
+    let mins = max(1, Int((walkSec / 60.0).rounded()))
+    let prefix = placeName.map { "\($0): " } ?? ""
+
+    guard let board = boardTs else {
+        var text = prefix + (placeUsualSec != nil ? "usually \(mins) min" : "\(Fmt.miles(meters)) away · \(mins) min walk")
+        if placeUsualSec == nil, accessSec >= 30 { text += " · \(Int((accessSec / 60.0).rounded())) min to platform" }
+        return WalkAdvice(text: text, tight: false, leaveByTs: nil, slackSec: nil)
+    }
+
+    let leaveBy = board - walkSec
+    let slack = leaveBy - now
+    let tight = slack < 120.0
+    if slack < 0 {
+        let left = max(0.0, board - now)
+        let reach = speed * max(0.0, left - accessSec) / 60.0
+        let shortM = max(0.0, meters - reach)
+        var text = "\(prefix)Leave now · \(mins) min walk"
+        if placeUsualSec == nil, shortM > 15 { text += " · you'd be \(Fmt.miles(shortM)) short" }
+        return WalkAdvice(text: text, tight: true, leaveByTs: leaveBy, slackSec: slack)
+    }
+    let inPart: String
+    if slack < 60.0 {
+        inPart = "now"
+    } else {
+        let inMin = max(1, Int((slack / 60.0).rounded()))
+        inPart = "in \(inMin) min"
+    }
+    let text = "\(prefix)Leave by \(Fmt.hhmm(leaveBy)) (\(inPart)) · \(mins) min walk"
+    return WalkAdvice(text: text, tight: tight, leaveByTs: leaveBy, slackSec: slack)
 }

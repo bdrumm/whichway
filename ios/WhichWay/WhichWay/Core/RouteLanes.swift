@@ -63,6 +63,12 @@ struct RouteLane: Identifiable {
     var deltaSec: Double
     /// No train for it in the feeds: the arrival is the route's expected door-to-door time from now, and no bar is drawn.
     var estimated = false
+    /// Structured bimodal transfer/arrival risk summary for thin view rendering.
+    var risk: TransferRiskSummary? = nil
+    /// On-time arrival probability `P(A <= arriveByTs)` when Arrive-By mode is active.
+    var arriveByProb: Double? = nil
+    /// Optional 1-line causal reason (e.g., active hold/delay reroute reason or transfer risk).
+    var causalReason: String? = nil
     var isCurrent: Bool { parting == .current }
     var isBehind: Bool { parting == .behind }
 }
@@ -79,6 +85,8 @@ struct RouteLanes {
     var typicalId: String?
     var startTs: Double
     var endTs: Double
+    /// Active Arrive-By deadline timestamp when Arrive-By mode is enabled; nil in Fastest mode.
+    var arriveByTs: Double? = nil
 
     /// The clock spans at least this long, and ends on a whole five minutes.
     static let minSpanSec = 15.0 * 60
@@ -130,7 +138,7 @@ func laneParting(_ p: PathOption, from current: PathOption, at pos: RiderPositio
     switch pos {
     case nil, .toOrigin?: leg = 0
     case let .onTrain(l, c)?: leg = l; inHand = c.key
-    case let .atChange(l)?: return .otherConnection(station: current.transfer?.station ?? "the change")
+    case .atChange?: return .otherConnection(station: current.transfer?.station ?? "the change")
     }
     guard p.legs.indices.contains(leg), current.legs.indices.contains(leg) else { return .atStart }
     let a = p.legs[leg], b = current.legs[leg]
@@ -153,7 +161,8 @@ func laneParting(_ p: PathOption, from current: PathOption, at pos: RiderPositio
 /// `order`: the routes page's held order (`SteadyOrder`), which the lanes keep too rather than reshuffling.
 func routeLanes(current: PathOption, currentIt: Itinerary, alternatives: [(PathOption, Itinerary)], unplaced: [PathOption] = [],
                 behind: [PathOption] = [], affinity: [String: Double] = [:],
-                order: SteadyOrder? = nil, at pos: RiderPosition?, now: Double, station: (String) -> String) -> RouteLanes {
+                order: SteadyOrder? = nil, arriveByTs: Double? = nil, reasons: [String: String] = [:],
+                at pos: RiderPosition?, now: Double, station: (String) -> String) -> RouteLanes {
     var leg = 0, riding = false
     switch pos {
     case let .onTrain(l, _)?: leg = l; riding = true
@@ -167,9 +176,16 @@ func routeLanes(current: PathOption, currentIt: Itinerary, alternatives: [(PathO
         return r
     }
     func changeAt(_ p: PathOption) -> String? { p.legs.count - leg > 1 ? p.transfer?.station : nil }
+    func prob(_ it: Itinerary) -> Double? {
+        guard let deadline = arriveByTs else { return nil }
+        if let r = it.transferRisk { return r.arriveByProb(deadline) }
+        return it.arriveTs <= deadline ? 1.0 : 0.0
+    }
     let cur = RouteLane(id: current.id, optionId: current.id, routes: routes(currentIt, current), changeAt: changeAt(current),
                         segments: laneSegments(currentIt, option: current, leg: leg, ridingFirst: riding, from: now),
-                        arriveTs: currentIt.arriveTs, parting: .current, partsTs: nil, deltaSec: 0)
+                        arriveTs: currentIt.arriveTs, parting: .current, partsTs: nil, deltaSec: 0,
+                        risk: currentIt.transferRisk, arriveByProb: prob(currentIt),
+                        causalReason: reasons[current.id])
     // the route in hand leaves the train in hand at its change: the moment staying on, or another line there, parts from it
     let curChangeTs: Double? = changeAt(current) != nil ? currentIt.legs.first?.arriveTs : nil
     var lanes: [RouteLane] = [cur]
@@ -183,7 +199,9 @@ func routeLanes(current: PathOption, currentIt: Itinerary, alternatives: [(PathO
         }
         lanes.append(RouteLane(id: p.id, optionId: p.id, routes: routes(it, p), changeAt: changeAt(p),
                                segments: laneSegments(it, option: p, leg: leg, ridingFirst: riding, from: now),
-                               arriveTs: it.arriveTs, parting: part, partsTs: ts, deltaSec: it.arriveTs - currentIt.arriveTs))
+                               arriveTs: it.arriveTs, parting: part, partsTs: ts, deltaSec: it.arriveTs - currentIt.arriveTs,
+                               risk: it.transferRisk, arriveByProb: prob(it),
+                               causalReason: reasons[p.id]))
     }
     var expected: [String: Double] = [:]
     for (p, isBehind) in unplaced.map({ ($0, false) }) + behind.map({ ($0, true) }) where !lanes.contains(where: { $0.id == p.id }) {
@@ -194,17 +212,20 @@ func routeLanes(current: PathOption, currentIt: Itinerary, alternatives: [(PathO
         lanes.append(RouteLane(id: p.id, optionId: p.id, routes: p.legs[from...].map(\.primaryRoute),
                                changeAt: p.legs.count - from > 1 ? p.transfer?.station : nil,
                                segments: [], arriveTs: arrive, parting: isBehind ? .behind : .atStart, partsTs: nil,
-                               deltaSec: arrive - currentIt.arriveTs, estimated: true))
+                               deltaSec: arrive - currentIt.arriveTs, estimated: true, causalReason: reasons[p.id]))
     }
     // a route with no train to time it ranks as a timetable guess, on its expected time, behind the ones with trains
     let weighed = lanes.map { l in
-        RankedRoute(id: l.id, arriveTs: l.estimated ? nil : l.arriveTs, expectedSec: expected[l.id] ?? 0, affinity: affinity[l.optionId])
+        RankedRoute(id: l.id, arriveTs: l.estimated ? nil : l.arriveTs, expectedSec: expected[l.id] ?? 0, affinity: affinity[l.optionId], risk: l.risk)
     }
     let byId = Dictionary(uniqueKeysWithValues: lanes.map { ($0.id, $0) })
-    var kept = RouteRank.order(weighed).compactMap { byId[$0.id] }
-    if let order, order.settled { kept = order.arrange(kept, id: \.optionId) }
-    let last = kept.filter { !$0.estimated }.map(\.arriveTs).max() ?? now
+    var kept = RouteRank.order(weighed, arriveByTs: arriveByTs).compactMap { byId[$0.id] }
+    if arriveByTs == nil, let order, order.settled { kept = order.arrange(kept, id: \.optionId) }
+    let last = kept.filter { !$0.estimated }.map { l in
+        if let r = l.risk, r.showsMissBranch, let mt = r.missBranchArriveTs { return max(l.arriveTs, mt) }
+        return l.arriveTs
+    }.max() ?? now
     let end = max(last, now + RouteLanes.minSpanSec)
     return RouteLanes(current: cur, lanes: kept, typicalId: RouteRank.typical(weighed),
-                      startTs: now, endTs: (end / 300).rounded(.up) * 300)
+                      startTs: now, endTs: (end / 300).rounded(.up) * 300, arriveByTs: arriveByTs)
 }

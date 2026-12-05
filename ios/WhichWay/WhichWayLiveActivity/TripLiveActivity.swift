@@ -52,7 +52,9 @@ struct TripLiveActivity: Widget {
                         }
                         if context.state.riding {
                             HStack(spacing: 6) {
-                                if let here = context.state.changeHere { ChangedHereButton(text: here) }
+                                if let here = context.state.changeHere {
+                                    ChangedHereButton(text: here, isPlanned: context.state.changeHereIsPlanned == true)
+                                }
                                 NotOnTrainButton()
                             }
                         }
@@ -124,13 +126,16 @@ struct OnTheTrainButton: View {
     }
 }
 
-/// On the train, at a station short of the route's change: the rider says they changed there (`ChangedTrainIntent`).
+/// On the train, approaching or at a transfer (earlier or planned): the rider says they changed there (`ChangedTrainIntent`).
 struct ChangedHereButton: View {
     let text: String
+    var isPlanned: Bool = false
 
     var body: some View {
         Button(intent: ChangedTrainIntent()) {
-            Label("Changed to the \(text)", systemImage: "arrow.left.arrow.right").font(.caption.weight(.semibold)).lineLimit(1)
+            Label(isPlanned ? "On the \(text)" : "Changed to the \(text)",
+                  systemImage: isPlanned ? "tram.fill" : "arrow.left.arrow.right")
+                .font(.caption.weight(.semibold)).lineLimit(1)
         }
         .buttonStyle(.borderedProminent).tint(.green)
     }
@@ -241,7 +246,9 @@ struct LockScreenView: View {
             }
             if state.riding {
                 HStack(spacing: 8) {
-                    if let here = state.changeHere { ChangedHereButton(text: here) }
+                    if let here = state.changeHere {
+                        ChangedHereButton(text: here, isPlanned: state.changeHereIsPlanned == true)
+                    }
                     NotOnTrainButton()
                 }
             }

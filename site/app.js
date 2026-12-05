@@ -53,6 +53,42 @@ const pctChange = v => v == null ? "–" : `${v > 0 ? "+" : ""}${(v * 100).toFix
 
 // ---------------------------------------------------------------- routing
 const routes = { "": home, lines: lines, alerts: alerts, data: dataPage, station: station, live: live, plan: plan, routes: routesPage, model: modelPage, disruptions: disruptionsPage, line: linePage, travel: travelPage };
+const NAV_GROUPS = {
+  "": "stations", station: "stations",
+  lines: "lines", line: "lines", routes: "lines",
+  model: "system", live: "system", alerts: "system", disruptions: "system", data: "system",
+  travel: "map", plan: "map",
+};
+const SUB_NAVS = {
+  lines: [
+    { key: "lines", href: "#/lines", label: "Lines" },
+    { key: "line", href: "#/line", label: "Line view" },
+    { key: "routes", href: "#/routes", label: "Routes" },
+  ],
+  system: [
+    { key: "model", href: "#/model", label: "Model" },
+    { key: "live", href: "#/live", label: "Live" },
+    { key: "alerts", href: "#/alerts", label: "Alerts" },
+    { key: "disruptions", href: "#/disruptions", label: "Disruptions" },
+    { key: "data", href: "#/data", label: "Data" },
+  ],
+  map: [
+    { key: "atlas", href: "map/", label: "Open Atlas Map →" },
+    { key: "travel", href: "#/travel", label: "Travel" },
+    { key: "plan", href: "#/plan", label: "Commutes" },
+  ],
+};
+function renderSubnav(section) {
+  const group = NAV_GROUPS[section] || "stations";
+  const items = SUB_NAVS[group];
+  if (!items) return;
+  const nav = h("nav", "subnav", null, app);
+  nav.setAttribute("aria-label", `${group} views`);
+  for (const it of items) {
+    const a = link(it.href, it.label, nav, it.key === section ? "active" : "");
+    if (it.key === section) a.setAttribute("aria-current", "page");
+  }
+}
 let renderToken = 0;
 const isStale = tok => tok !== renderToken;
 function stopLive() {
@@ -64,7 +100,8 @@ async function render() {
   stopLive();
   const [section = "", ...rest] = location.hash.replace(/^#\/?/, "").split("/");
   const arg = rest.length ? rest.join("/") : undefined;
-  document.querySelectorAll("[data-nav]").forEach(a => a.classList.toggle("active", a.dataset.nav === (section || "home")));
+  const activeGroup = NAV_GROUPS[section] || "stations";
+  document.querySelectorAll("[data-nav]").forEach(a => a.classList.toggle("active", a.dataset.nav === activeGroup));
   app.replaceChildren(); h("p", "muted", "Loading…", app);
   try {
     const idx = await load("index.json");
@@ -72,6 +109,7 @@ async function render() {
     API = idx.api_base ? (String(idx.api_base).endsWith("/") ? idx.api_base : idx.api_base + "/") : null;
     document.getElementById("generated").textContent = `updated ${dateTime(idx.generated_at)}${idx.mode === "synthetic" ? " · synthetic preview" : ""}${dataSource !== "same-origin" ? ` · data: ${dataSource}` : ""}`;
     app.replaceChildren();
+    renderSubnav(section);
     await (routes[section] || home)(idx, arg, tok);
     if (isStale(tok)) return;
     window.scrollTo(0, 0);
@@ -822,7 +860,7 @@ async function plan(idx, journeyId, tok) {
         h("p", "small", g.recommendation, card).style.marginTop = ".4rem";
         const wrap = h("div", "table-wrap", null, card); const t = h("table", null, null, wrap); const tr = h("tr", null, null, h("thead", null, null, t));
         [["option", ""], ["trains", ""], ["leave in", "num"], ["arrive", "num"], ["total", "num"], ["range", "num hide-sm"], ["vs best", "num"]].forEach(([x, c]) => h("th", c, x, tr)); const tb = h("tbody", null, null, t);
-        g.alternatives.forEach((a, i) => { const r = h("tr", i === 0 ? "worse" : "", null, tb); const c0 = h("td", null, null, r); link(`#/plan/${a.id}`, a.label, c0, "small");
+        g.alternatives.forEach((a, i) => { const r = h("tr", i === 0 ? "best-route" : "", null, tb); const c0 = h("td", null, null, r); link(`#/plan/${a.id}`, a.label, c0, "small");
           const c1 = h("td", null, null, r); a.routes.forEach(x => routeBullet(x, c1)); h("td", "num", minTxt(a.depart_ts - d.generated_ts), r); h("td", "num eta", hhmm(a.arrive_ts), r); h("td", "num", minTxt(a.total_sec), r); h("td", "num small hide-sm", `±${(a.range_sec / 120).toFixed(0)} min`, r);
           h("td", "num", i === 0 ? "best" : `+${(a.vs_best_sec / 60).toFixed(0)} min`, r); if (a.tight_connection) { const w = h("span", "status-chip st-degraded", null, c0); h("span", "dot", null, w); w.append("tight connection"); } }); });
     }
@@ -854,7 +892,7 @@ async function plan(idx, journeyId, tok) {
       const tr = h("tr", null, null, h("thead", null, null, t));
       [["leave in", ""], ["trains", ""], ["board", "num hide-sm"], ["arrive", "num"], ["total", "num"], ["range", "num hide-sm"], ["breakdown", ""]].forEach(([x, c]) => h("th", c, x, tr));
       const tb = h("tbody", null, null, t);
-      j.options.forEach((o, i) => { const row = h("tr", i === 0 ? "worse" : "", null, tb);
+      j.options.forEach((o, i) => { const row = h("tr", i === 0 ? "best-route" : "", null, tb);
         h("td", null, minTxt(o.wait_sec), row); const rc = h("td", null, null, row); o.routes.forEach(r => routeBullet(r, rc));
         h("td", "num eta hide-sm", hhmm(o.depart_ts), row); h("td", "num eta", hhmm(o.arrive_ts), row); h("td", "num", minTxt(o.total_sec), row);
         h("td", "num small hide-sm", `${minTxt(o.total_lo_sec)}–${minTxt(o.total_hi_sec)}`, row);
@@ -1540,7 +1578,7 @@ async function travelPage(idx, arg, tok) {
       const wrap = h("div", "table-wrap", null, state.tblBody); const tb = h("table", "tiny", null, wrap); const tr = h("tr", null, null, h("thead", null, null, tb));
       const cols = ["leave in", `${selected.legs[0].routes.join("/")} train`, "boards", `arrive ${selected.transfer ? selected.transfer.station : dest.name}`]; if (selected.transfer) cols.push("connection", `${selected.legs[1].routes.join("/")} train`, "boards", `arrive ${dest.name}`); cols.push("total", "vs schedule");
       cols.forEach(x => h("th", /^(boards|arrive|total|vs|leave)/.test(x) ? "num" : "", x, tr)); const body = h("tbody", null, null, tb);
-      its.forEach((it, i) => { const row = h("tr", i === 0 ? "worse" : "", null, body); h("td", "num", mmss(Math.max(0, it.board_ts - now)), row);
+      its.forEach((it, i) => { const row = h("tr", i === 0 ? "best-route" : "", null, body); h("td", "num", mmss(Math.max(0, it.board_ts - now)), row);
         it.legs.forEach((l, li) => { if (li === 1) { const cc = h("td", "small", null, row); cc.append(`walk ${minTxt(it.walk_sec)}, wait ${minTxt(it.wait_at_transfer_sec - it.walk_sec)}`); if (it.connection_margin_sec != null && it.connection_margin_sec < 120) { const c = h("span", "status-chip st-degraded", null, cc); c.style.marginLeft = ".3rem"; h("span", "dot", null, c); c.append("tight"); } }
           const c = h("td", "small", null, row); routeBullet(l.route, c); c.append(` ${(l.train_id || l.trip_id).trim()}`); c.append(" "); if (l.position) { const sp = h("span", "tiny muted", `${posText(l.position)}${speedText(l) ? ` · ${speedText(l)}` : ""}`, c); sp.style.display = "block"; } posFlags(c, l.position, l.corroboration, { track_changed: l.track_changed });
           h("td", "num eta", hhmm(l.board_ts), row); const ac = h("td", "num eta", hhmm(l.arrive_ts), row); const rg = arriveRange(l); if (rg) { const s = h("div", "tiny muted", rangeText(rg, l.arrive_ts), ac); s.style.whiteSpace = "nowrap"; } });

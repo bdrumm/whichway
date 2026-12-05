@@ -43,12 +43,28 @@ struct RouteLanesView: View {
     /// Each way as the routes page's card (Nov 5: "the ways to get there items in the main page"), the lane's bar
     /// under it; the route in hand outlined, any other a tap to take it, one behind the rider faded and not takeable.
     @ViewBuilder private func row(_ l: RouteLane, marks: [Double]) -> some View {
+        let missTail = (l.risk?.showsMissBranch == true) ? l.risk?.missBranchArriveTs : nil
+        let callout = l.risk?.catchCallout
+        let safetyBadge: (String, Color)? = l.arriveByProb.map { p in
+            let pct = max(0, min(100, Int((p * 100.0).rounded())))
+            let color: Color = p >= 0.85 ? .green : (p >= 0.60 ? .orange : .red)
+            return ("\(pct)% safe", color)
+        }
+        let reasonLine = (l.causalReason != nil && l.causalReason != callout) ? l.causalReason : nil
         let card = WayCard(legs: l.routes.map { [$0] }, subtitle: subtitle(l), minutes: minutes(l), arrive: arrive(l), selected: l.isCurrent,
-                           spoken: spoken(l)) {
+                           spoken: spoken(l), reason: reasonLine, badge: safetyBadge) {
             if !l.segments.isEmpty {
                 LaneBar(segments: l.segments, start: lanes.startTs, end: lanes.endTs, bold: l.isCurrent,
                         sharedUntil: l.isCurrent ? nil : l.partsTs, marks: l.isCurrent ? marks : [],
-                        holdTailTs: l.isCurrent ? holdTailTs : nil, arriveTs: l.arriveTs)
+                        holdTailTs: l.isCurrent ? holdTailTs : nil, missTailTs: missTail, arriveTs: l.arriveTs)
+            }
+            if let callout {
+                HStack(spacing: 4) {
+                    Image(systemName: (l.risk?.catchProb ?? 1) < 0.75 ? "exclamationmark.triangle.fill" : "arrow.triangle.branch")
+                        .font(.caption2)
+                    Text(callout).font(.caption2.weight(.medium)).lineLimit(1)
+                }
+                .foregroundStyle((l.risk?.catchProb ?? 1) < 0.75 ? Color.orange : Color.secondary)
             }
             if l.isCurrent, let n = note, !n.isEmpty {
                 Text(n)
@@ -103,6 +119,8 @@ struct LaneBar: View {
     var sharedUntil: Double? = nil
     var marks: [Double] = []
     var holdTailTs: Double? = nil
+    /// Bimodal miss-branch tail arrival timestamp when `catchProb < 0.90 && missPenaltySec >= 180`.
+    var missTailTs: Double? = nil
     var arriveTs: Double = 0
 
     var body: some View {
@@ -124,6 +142,15 @@ struct LaneBar: View {
                         Path { p in p.move(to: CGPoint(x: x0, y: 6)); p.addLine(to: CGPoint(x: max(x0, x1), y: 6)) }
                             .stroke(Color.secondary.opacity(shared ? 0.3 : 0.8), style: StrokeStyle(lineWidth: 2, lineCap: .round, dash: [2, 3]))
                     }
+                }
+                if let mt = missTailTs, mt > arriveTs {
+                    let mx0 = x(arriveTs) + 1, mx1 = x(mt) - 1
+                    Capsule().fill(Color.orange.opacity(0.32))
+                        .frame(width: max(3, mx1 - mx0), height: 5)
+                        .offset(x: mx0, y: 3.5)
+                    Circle().fill(Color.orange.opacity(0.65))
+                        .frame(width: 5, height: 5)
+                        .offset(x: max(mx0, mx1 - 2.5), y: 3.5)
                 }
                 if let t = holdTailTs, t > arriveTs {
                     Capsule().fill(Color.orange.opacity(0.85)).frame(width: max(2, x(t) - x(arriveTs) - 1), height: 5).offset(x: x(arriveTs) + 1, y: 3.5)

@@ -12,11 +12,34 @@ struct EarlyChange: Equatable {
     var stopIdx: Int                  // the change's stop on the line being ridden
     var nextKeys: [String]            // the lines to change to there
     var acrossPlatform: Bool
+    /// True when this offer is the route's own planned transfer station (approaching, at, or within +10 min while still on leg 0).
+    var isPlanned: Bool = false
 
     /// "A/C at Jay St-MetroTech"
     var text: String { "\(option.legs[1].routesLabel) at \(stationName)" }
 
-    static func == (a: EarlyChange, b: EarlyChange) -> Bool { a.option.id == b.option.id }
+    /// One-tap button wording: `"On the A/C at W 4 St-Wash Sq"` for the planned change, `"Changed to the A/C at Jay St-MetroTech"` for an earlier one.
+    var buttonLabel: String { isPlanned ? "On the \(text)" : "Changed to the \(text)" }
+
+    static func == (a: EarlyChange, b: EarlyChange) -> Bool { a.option.id == b.option.id && a.isPlanned == b.isPlanned }
+}
+
+/// The route's own planned change on `ridingKey`, offered when the rider is approaching, at, or within +10 min of
+/// the planned transfer station while still marked on leg 0 (covering zero-step standing-across transfers without
+/// forcing "Not on train").
+func plannedChange(for sel: PathOption, ridingKey: String, index: StationIndex) -> EarlyChange? {
+    guard sel.legs.count == 2, let tr = sel.transfer, let ix = sel.legs[0].idx[ridingKey] else { return nil }
+    let st = index.stationOf(sel.legs[0].to)
+    return EarlyChange(option: sel, station: st, stationName: tr.station, stopIdx: ix.to, nextKeys: sel.legs[1].keys,
+                       acrossPlatform: tr.acrossPlatform, isPlanned: true)
+}
+
+/// Every change the phone can proactively offer on `ridingKey`: earlier changes short of the plan (`earlierChanges`)
+/// plus the route's own planned transfer (`plannedChange`).
+func changeOffers(from sel: PathOption, ridingKey: String, among options: [PathOption], index: StationIndex) -> [EarlyChange] {
+    var out = earlierChanges(from: sel, ridingKey: ridingKey, among: options, index: index)
+    if let p = plannedChange(for: sel, ridingKey: ridingKey, index: index) { out.append(p) }
+    return out
 }
 
 /// The routes that ride `ridingKey` from the same station as `sel` and change before `sel` does, to a line that reaches
@@ -50,22 +73,33 @@ func changesOnTheWay(from sel: PathOption, ridingKey: String, among options: [Pa
 /// The rider's list of changes, in the order to show: the one the phone offers now (`offered`) first, the rest in
 /// their order on the line. Nothing is dropped: the phone's reading only orders the list it may have wrong.
 func changesToName(_ changes: [EarlyChange], offered: EarlyChange?) -> [EarlyChange] {
-    guard let o = offered, let i = changes.firstIndex(of: o) else { return changes }
+    guard let o = offered else { return changes }
     var out = changes
-    out.insert(out.remove(at: i), at: 0)
+    if let i = out.firstIndex(of: o) {
+        out.insert(out.remove(at: i), at: 0)
+    } else if o.isPlanned {
+        out.insert(o, at: 0)
+    }
     return out
 }
 
 /// The change to offer now, on the train `c`: the latest one at a station the train has reached (by the feed, put back
-/// to the platform, `leadSec` early as it pulls in), until `holdSec` after it was there, time for a rider to reach for the
-/// phone once on the other train; nil before the first or once all are well behind. `stopTs` keys are stop indices on the
-/// ridden line, as in `BoardingCandidate`.
+/// to the platform, `leadSec` early as it pulls in — or while approaching the planned transfer stop), until `holdSec`
+/// (+10 min) after it was there, time for a rider to reach for the phone once on the other train; nil before the first
+/// or once all are well behind. `stopTs` keys are stop indices on the ridden line, as in `BoardingCandidate`.
 func earlyChangeOffer(_ changes: [EarlyChange], train c: BoardingCandidate, now: Double, leadSec: Double = 60, holdSec: Double = 600) -> (change: EarlyChange, atTs: Double)? {
     var best: (change: EarlyChange, atTs: Double)?
     for ch in changes {
-        guard let feedTs = c.stopTs[ch.stopIdx] else { continue }
-        let at = PlatformTiming.atPlatform(feedTs, route: c.route)
-        if now >= at - leadSec, now <= at + holdSec, at > (best?.atTs ?? -.infinity) { best = (ch, at) }
+        let feedTs = c.stopTs[ch.stopIdx] ?? (ch.isPlanned && c.alightIdx == ch.stopIdx ? c.alightTs : nil)
+        if let feedTs {
+            let at = PlatformTiming.atPlatform(feedTs, route: c.route)
+            let approaching = ch.isPlanned && c.progressIdx == ch.stopIdx
+            if (now >= at - leadSec || approaching), now <= at + holdSec, at > (best?.atTs ?? -.infinity) {
+                best = (ch, at)
+            }
+        } else if ch.isPlanned, c.progressIdx == ch.stopIdx, now > (best?.atTs ?? -.infinity) {
+            best = (ch, now)
+        }
     }
     return best
 }
@@ -109,6 +143,64 @@ func readNotOnTrain(train c: BoardingCandidate?, departedTs: Double?, changes: [
 /// When the rider stepped off at `ch`, as the ride's record has it: the train's arrival there by the feed, put back to
 /// its doors opening, plus the step across; failing a time for that stop, now.
 func earlyChangeAlightTs(_ ch: EarlyChange, train c: BoardingCandidate?, now: Double) -> Double {
-    guard let c = c, let feedTs = c.stopTs[ch.stopIdx] else { return now }
+    let feedTs = c?.stopTs[ch.stopIdx] ?? (ch.isPlanned && c?.alightIdx == ch.stopIdx ? c?.alightTs : nil)
+    guard let c = c, let feedTs else { return now }
     return min(now, PlatformTiming.doorsOpen(feedTs, route: c.route) + TransferTiming.stepAcrossSec)
+}
+
+/// Resolves the connecting train on leg 1 after the rider tapped an early or planned change override at `alightTs`:
+/// inspects BOTH trains that already left the transfer platform (`trainsAhead`) AND trains standing at or pulling into
+/// the platform right now (covering zero-step standing-across transfers where the next train has not departed yet).
+/// Returns the best matching train to board immediately (when not `waiting`) plus all candidates to seed leg 1's log.
+func connectionAfterChange(
+    _ change: EarlyChange,
+    alightTs: Double,
+    boards: [String: LineBoard],
+    schedule: ClientSchedule,
+    now: Double,
+    maxAgoSec: Double = 900,
+    lookAheadSec: Double = 120
+) -> (boarded: BoardingCandidate?, seeded: [BoardingCandidate]) {
+    guard change.option.legs.count > 1 else { return (nil, []) }
+    let next = change.option.legs[1]
+    var boardIdx: [String: Int] = [:], alightIdx: [String: Int] = [:]
+    for (k, ix) in next.idx { boardIdx[k] = ix.from; alightIdx[k] = ix.to }
+    let onLegKeys = Set(next.keys)
+
+    // 1. Trains that have already departed the transfer platform.
+    var cands = trainsAhead(boards: boards, schedule: schedule, boardIdx: boardIdx, alightIdx: alightIdx,
+                            onLegKeys: onLegKeys, now: now, maxAgoSec: maxAgoSec)
+    var seen = Set(cands.map(\.trainId))
+
+    // 2. Trains currently standing at or arriving at the transfer platform (zero-step standing transfer).
+    for (key, bi) in boardIdx {
+        guard let lb = boards[key] else { continue }
+        let ai = alightIdx[key]
+        for t in lb.trains where !seen.contains(t.id) {
+            let standing = t.position.map { $0.status == "STOPPED_AT" && $0.stopIdx == bi } ?? false
+            let pt = t.points.first(where: { $0.idx == bi })
+            guard standing || (t.nextIdx == bi && pt != nil) else { continue }
+            let boardTs = pt?.ts ?? now
+            guard standing || (boardTs >= alightTs - TransferTiming.standingCatchSec && boardTs <= now + lookAheadSec) else { continue }
+            var stopTs: [Int: Double] = [:]
+            for p in t.points where p.idx > bi { stopTs[p.idx] = p.ts }
+            seen.insert(t.id)
+            cands.append(BoardingCandidate(
+                trainId: t.id, key: key, route: t.route, boardTs: boardTs,
+                alightTs: ai.flatMap { stopTs[$0] }, stopsToAlight: ai.map { $0 - bi },
+                chosen: false, onLeg: onLegKeys.contains(key), boardIdx: bi, alightIdx: ai,
+                stoppedAtBoardTs: standing ? now : nil, stopTs: stopTs, progressIdx: t.nextIdx,
+                samePlatform: change.acrossPlatform
+            ))
+        }
+    }
+
+    let after = alightTs - TransferTiming.standingCatchSec
+    let best = cands
+        .filter { $0.stoppedAtBoardTs != nil || PlatformTiming.pullsAway($0.boardTs, route: $0.route) >= after }
+        .min { a, b in
+            if a.boardTs != b.boardTs { return a.boardTs < b.boardTs }
+            return a.trainId < b.trainId
+        }
+    return (best, cands)
 }

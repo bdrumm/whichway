@@ -70,7 +70,8 @@ struct OnTrainSheet: View {
                         ForEach(changes, id: \.option.id) { ch in
                             Button { onChanged(ch); dismiss() } label: {
                                 HStack(spacing: 10) {
-                                    Label("I changed to the \(ch.text)", systemImage: "arrow.left.arrow.right")
+                                    Label(ch.isPlanned ? "On the \(ch.text)" : "I changed to the \(ch.text)",
+                                          systemImage: ch.isPlanned ? "tram.fill" : "arrow.left.arrow.right")
                                         .font(.subheadline.weight(ch == offeredChange ? .semibold : .regular))
                                     Spacer()
                                     if ch == offeredChange { Text("here now").font(.caption).foregroundStyle(.secondary) }

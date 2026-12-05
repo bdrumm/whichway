@@ -8,6 +8,11 @@ struct RerouteOffer {
     var currentOption: PathOption
     /// The rider is on a train: the first step is getting off it somewhere.
     var onTrain: Bool
+    /// Concise 1-line causal reason derived from active holds/delays/RouteHealth (e.g. "F held 4m at Bergen → R is 5m faster").
+    var reason: String? = nil
+
+    /// Effective 1-line reason, preferring explicit `reason` then `faster.reason`.
+    var effectiveReason: String? { reason ?? faster.reason }
 }
 
 /// "Off at Hoyt 10:42, then the C" on the train; "Take the E at 10:42" otherwise.
@@ -38,6 +43,10 @@ struct RerouteBanner: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("\(Fmt.minTxt(offer.faster.savedSec)) sooner: \(offer.faster.option.label)")
                     .font(.subheadline.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.8)
+                if let why = offer.effectiveReason, !why.isEmpty {
+                    Text(why)
+                        .font(.caption.weight(.medium)).foregroundStyle(Color.orange).lineLimit(1).minimumScaleFactor(0.85)
+                }
                 Text("\(rerouteStepText(offer, name: name)) · in \(Fmt.hhmm(offer.faster.itinerary.arriveTs))")
                     .font(.caption).foregroundStyle(.secondary).lineLimit(2)
             }
@@ -72,6 +81,9 @@ struct RerouteSheet: View {
             List {
                 Section {
                     Text(rerouteStepText(offer, name: name)).font(.headline)
+                    if let why = offer.effectiveReason, !why.isEmpty {
+                        Text(why).font(.subheadline.weight(.medium)).foregroundStyle(Color.orange)
+                    }
                     Text("Gets you in at \(Fmt.hhmm(offer.faster.itinerary.arriveTs)), \(Fmt.minTxt(offer.faster.savedSec)) sooner than \(Fmt.hhmm(offer.faster.currentArriveTs)), from where you are now.")
                         .font(.subheadline).foregroundStyle(.secondary)
                 }

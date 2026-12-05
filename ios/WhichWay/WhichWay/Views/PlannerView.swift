@@ -103,6 +103,12 @@ struct PlannerView: View {
     @State private var declinedReroutes: [String: Double] = [:]
     /// The planner's further options for this trip beyond the listed ones, timed once a trip, weighed with them.
     @State private var rerouteMore: [PathOption]? = nil
+    /// Ranking mode: Fastest (risk-adjusted `J(path)`) vs Arrive-By (`max P(A <= T*)`).
+    @State private var arriveByEnabled = false
+    @State private var arriveByDate = Date().addingTimeInterval(2400)
+    @State private var showArriveBySheet = false
+
+    private var arriveByTs: Double? { arriveByEnabled ? arriveByDate.timeIntervalSince1970 : nil }
 
     // The body in three parts, each type-checked on its own: as one chain of modifiers it ran past the compiler's
     // time limit on the CI runner's Xcode ("unable to type-check this expression in reasonable time").
@@ -255,19 +261,94 @@ struct PlannerView: View {
                 applyPreset(saved, byHand: true)
             }
         }
+        .sheet(isPresented: $showArriveBySheet) {
+            ArriveBySheet(now: data.now, target: $arriveByDate, enabled: $arriveByEnabled) {
+                listOrder.reset()
+                if let best = ranked.first?.id, !routeStarted { selectedPath = best }
+            }
+        }
     }
 
     // MARK: - the paged Go tab
 
+    /// Subtle page indicator pills so the 3-page swipe affordance (Home · Line · Ways) is always visible and tappable.
+    private var pagePills: some View {
+        let labels = [(0, "Home"), (1, "Line"), (2, "Ways")]
+        return HStack(spacing: 6) {
+            ForEach(labels, id: \.0) { idx, title in
+                Button {
+                    withAnimation(.easeInOut(duration: 0.25)) { page = idx }
+                } label: {
+                    Text(title)
+                        .font(.caption.weight(page == idx ? .semibold : .medium))
+                        .foregroundStyle(page == idx ? Color.primary : Color.secondary)
+                        .padding(.horizontal, 11).padding(.vertical, 4)
+                        .background(Capsule().fill(page == idx ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.05)))
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(page == idx ? .isSelected : [])
+            }
+        }
+        .padding(.top, 6).padding(.bottom, 2)
+    }
+
+    /// Compact Fastest / Arrive-by toggle pill bar for ranking routes by risk-adjusted arrival vs P(A <= T*).
+    private var rankingModeBar: some View {
+        HStack(spacing: 8) {
+            Button {
+                if arriveByEnabled {
+                    withAnimation(.easeInOut(duration: 0.2)) { arriveByEnabled = false }
+                    listOrder.reset()
+                    if let best = ranked.first?.id, !routeStarted { selectedPath = best }
+                }
+            } label: {
+                Label("Fastest", systemImage: "bolt.fill")
+                    .font(.caption.weight(.semibold))
+                    .padding(.horizontal, 10).padding(.vertical, 5)
+                    .background(Capsule().fill(!arriveByEnabled ? Color.accentColor.opacity(0.20) : Color(.secondarySystemBackground)))
+                    .foregroundStyle(!arriveByEnabled ? Color.accentColor : Color.secondary)
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                if !arriveByEnabled {
+                    let base = headline?.live?.arriveTs ?? (data.now + (headline?.expectedSec ?? 1800))
+                    arriveByDate = Date(timeIntervalSince1970: ((base + 300) / 300).rounded(.up) * 300)
+                }
+                showArriveBySheet = true
+            } label: {
+                Label(arriveByTs.map { "Arrive by \(Fmt.hhmm($0))" } ?? "Arrive by", systemImage: "clock.badge.checkmark")
+                    .font(.caption.weight(.semibold))
+                    .padding(.horizontal, 10).padding(.vertical, 5)
+                    .background(Capsule().fill(arriveByEnabled ? Color.accentColor.opacity(0.20) : Color(.secondarySystemBackground)))
+                    .foregroundStyle(arriveByEnabled ? Color.accentColor : Color.secondary)
+            }
+            .buttonStyle(.plain)
+
+            if let deadline = arriveByTs, let p = headline, let it = p.live {
+                let prob = it.transferRisk?.arriveByProb(deadline) ?? (it.arriveTs <= deadline ? 1.0 : 0.0)
+                let pct = max(0, min(100, Int((prob * 100.0).rounded())))
+                Text("\(pct)% safe")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(prob >= 0.85 ? Color.green : (prob >= 0.60 ? Color.orange : Color.red))
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
     /// Three pages side by side: home (the countdown and the numbers), the line view, the routes. A route tapped
     /// on the routes page is taken and the pages go straight back to home.
     private func pagedContent(_ sched: ClientSchedule, _ index: StationIndex) -> some View {
-        TabView(selection: $page) {
-            homePage(sched, index).tag(0)
-            linePage(sched, index).tag(1)
-            routesPage(sched, index).tag(2)
+        VStack(spacing: 0) {
+            pagePills
+            TabView(selection: $page) {
+                homePage(sched, index).tag(0)
+                linePage(sched, index).tag(1)
+                routesPage(sched, index).tag(2)
+            }
+            .tabViewStyle(.page(indexDisplayMode: .never))
         }
-        .tabViewStyle(.page(indexDisplayMode: .never))
         .background(alignment: .topLeading) { cornerGlow }
     }
 
@@ -371,6 +452,9 @@ struct PlannerView: View {
                 }
                 .buttonStyle(.plain).accessibilityLabel("Nearest station")
             }
+            if !originId.isEmpty && !destId.isEmpty {
+                rankingModeBar
+            }
         }
         .padding(.top, 12)
     }
@@ -418,6 +502,7 @@ struct PlannerView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 pageTitle(index, caption: "")
+                if !originId.isEmpty && !destId.isEmpty { rankingModeBar }
                 Text("Tap a route to take it.").font(.caption).foregroundStyle(.secondary)
                 if !paths.isEmpty {
                     routeOptionList
@@ -645,19 +730,21 @@ struct PlannerView: View {
     /// The route the headline card describes: the chosen one, else the best.
     private var headline: PathOption? { paths.first { $0.id == selectedPath } ?? ranked.first }
 
-    /// Routes with a train in the feeds first, by that itinerary's arrival; the rest by expected time. A route
-    /// nobody can board yet never outranks one with a train on its way. The rider's usual way on this trip at this
-    /// hour comes first unless another gets in four minutes or more sooner (`RouteRank`); the home's lanes list the
-    /// same order.
+    /// Routes with a train in the feeds first, by risk-adjusted arrival (`RouteRank` / `TransferRisk`, or `max P(A <= T*)`
+    /// when Arrive-By mode is active); the rest by expected time. A route nobody can board yet never outranks one with
+    /// a train on its way. In Fastest mode the rider's usual way leads unless another beats it by four minutes.
     private var ranked: [PathOption] {
         let byId = Dictionary(paths.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-        return RouteRank.order(paths.map { RankedRoute(id: $0.id, arriveTs: $0.live?.arriveTs, expectedSec: $0.expectedSec, affinity: habitAffinity[$0.id]) })
-            .compactMap { byId[$0.id] }
+        let items = paths.map {
+            RankedRoute(id: $0.id, arriveTs: $0.live?.arriveTs, expectedSec: $0.expectedSec,
+                        affinity: habitAffinity[$0.id], risk: $0.live?.transferRisk)
+        }
+        return RouteRank.order(items, arriveByTs: arriveByTs).compactMap { byId[$0.id] }
     }
 
     /// The routes in the order the routes page and the home list them: `ranked` as it stood when the trains came in,
-    /// held from then on (`SteadyOrder`), so the list does not reshuffle as the times move.
-    private var listed: [PathOption] { listOrder.arrange(ranked, id: \.id) }
+    /// held from then on (`SteadyOrder`), so the list does not reshuffle as the times move (Arrive-By mode ranks live).
+    private var listed: [PathOption] { arriveByTs != nil ? ranked : listOrder.arrange(ranked, id: \.id) }
 
     /// The routes page: the routes themselves, one row each, in the held order; a tap takes one and goes home.
     private var routeOptionList: some View {
@@ -669,7 +756,8 @@ struct PlannerView: View {
                     selectedPath = p.id
                     withAnimation(.easeInOut(duration: 0.3)) { page = 0 }
                 } label: {
-                    RouteOptionRow(option: p, selected: p.id == selectedPath)
+                    RouteOptionRow(option: p, selected: p.id == selectedPath, arriveByTs: arriveByTs,
+                                   reason: reroute?.faster.option.id == p.id ? reroute?.effectiveReason : nil)
                 }
                 .buttonStyle(.plain)
             }
@@ -769,7 +857,13 @@ struct PlannerView: View {
                 scheduled = max(scheduled, Int(TransferTiming.platformWalkSec(meters: m, speedMPerMin: pm.walkSpeedMPerMin).rounded()))
             }
             let sec = pm.plannedTransferSec(station: tr.station, stops: tr.stopsKey, scheduled: scheduled, acrossPlatform: tr.acrossPlatform)
-            if sec != tr.walkSec { ps[i].schedSec += sec - tr.walkSec; tr.walkSec = sec; ps[i].transfer = tr }
+            let learned = pm.learnedTransferSec(station: tr.station, stops: tr.stopsKey, acrossPlatform: tr.acrossPlatform)
+            if sec != tr.walkSec || learned != tr.learnedSec {
+                ps[i].schedSec += sec - tr.walkSec
+                tr.walkSec = sec
+                tr.learnedSec = learned
+                ps[i].transfer = tr
+            }
         }
     }
 
@@ -940,6 +1034,7 @@ struct PlannerView: View {
             extraMin: h.extraSec >= 90 ? h.minutes : 0, level: h.level.rawValue, status: status, offline: data.offline, routeLabel: p.label,
             riding: onTrain, offAt: offAt, offTs: offTs, presumed: ridePresumed, boarding: trip.boardingPending, stopsToChange: stopsToChange,
             changeHere: trip.earlyChange?.change.text,
+            changeHereIsPlanned: trip.earlyChange?.change.isPlanned,
             notesMarked: trip.devNotes.pendingMarks.isEmpty ? nil : trip.devNotes.pendingMarks.count)
     }
 
@@ -1034,12 +1129,12 @@ struct PlannerView: View {
                 }
             }
             if let ec = trip.earlyChange {
-                // a change short of the route's own that no sensor can see: the rider says so in one tap
+                // a change short of or at the route's planned transfer that no sensor can see: one-tap override
                 Button { trip.takeEarlyChange(now: data.now) } label: {
-                    Label("Changed to the \(ec.change.text)", systemImage: "arrow.left.arrow.right")
+                    Label(ec.change.buttonLabel, systemImage: ec.change.isPlanned ? "tram.fill" : "arrow.left.arrow.right")
                 }
                 .font(.caption.weight(.semibold)).buttonStyle(.borderedProminent).controlSize(.small)
-                .accessibilityLabel("I changed to the \(ec.change.text)")
+                .accessibilityLabel(ec.change.buttonLabel)
             }
             lapseLine
             if let pr = trip.prompt {
@@ -1427,13 +1522,13 @@ struct PlannerView: View {
         rideItinerary = nil
     }
 
-    /// The changes short of the route's own on the line being ridden (the A/C across the platform at Jay St on an F
-    /// planned to change at W 4 St), among the listed routes and the planner's further options.
+    /// Earlier changes short of the route's own PLUS the route's own planned transfer on the line being ridden
+    /// (covering zero-step standing-across transfers at both earlier and planned stations).
     private func earlyChanges(ridingKey: String) -> [EarlyChange] {
         guard let sched = data.schedule, let index = data.index, let sel = headline, trip.currentLeg == 0 else { return [] }
         let listed = Set(paths.map { $0.id })
         let options = paths + enumeratePaths(schedule: sched, index: index, from: originId, to: destId, maxOptions: 24).filter { !listed.contains($0.id) }
-        return earlierChanges(from: sel, ridingKey: ridingKey, among: options, index: index)
+        return changeOffers(from: sel, ridingKey: ridingKey, among: options, index: index)
     }
 
     /// Every change the rider could name off the line in hand (the train the phone has them on, else each line of the
@@ -1479,17 +1574,11 @@ struct PlannerView: View {
             data.setWanted(Set(paths.flatMap { $0.legs.flatMap { $0.keys } }), for: "planner")
         }
         switchRoute(to: alt)
-        let next = alt.legs[1]
-        var boardIdx: [String: Int] = [:], alightIdx: [String: Int] = [:]
-        for (k, ix) in next.idx { boardIdx[k] = ix.from; alightIdx[k] = ix.to }
-        let gone = trainsAhead(boards: data.boards, schedule: sched, boardIdx: boardIdx, alightIdx: alightIdx, onLegKeys: Set(next.keys), now: data.now, maxAgoSec: 900)
-        // the connection: the first to pull away after the step across (one standing there as the rider stepped off counts)
-        let after = c.alightTs - TransferTiming.standingCatchSec
-        if !c.waiting, let train = gone.filter({ PlatformTiming.pullsAway($0.boardTs, route: $0.route) >= after })
-            .min(by: { $0.boardTs < $1.boardTs }) {
+        let resolved = connectionAfterChange(c.change, alightTs: c.alightTs, boards: data.boards, schedule: sched, now: data.now)
+        if !c.waiting, let train = resolved.boarded {
             trip.setOnTrain(train, now: data.now)
         } else {
-            trip.seedCurrentLeg(gone, now: data.now)
+            trip.seedCurrentLeg(resolved.seeded, now: data.now)
         }
         refreshRideArrival()
         updateActivity()
@@ -1577,10 +1666,10 @@ struct PlannerView: View {
         let watched = Array(ways.sorted { $0.expectedSec < $1.expectedSec }.prefix(6))
         data.setWanted(Set(watched.flatMap { $0.legs.flatMap { $0.keys } }), for: "reroute")
         guard let f = fasterRoute(current: sel, options: watched, at: pos, boards: data.predictedBoards, schedule: sched, station: station,
-                                  now: now, keeping: reroute?.faster.option.id) else { setReroute(nil); return }
+                                  now: now, keeping: reroute?.faster.option.id, alerts: data.alerts) else { setReroute(nil); return }
         if let d = declinedReroutes[f.option.id], f.savedSec < d + Reroute.offerSec { setReroute(nil); return }
         setReroute(RerouteOffer(faster: f, current: currentItinerary(boards: data.predictedBoards, schedule: sched, option: sel, at: pos, now: now),
-                                currentOption: sel, onTrain: trip.onTrain))
+                                currentOption: sel, onTrain: trip.onTrain, reason: f.reason))
     }
 
     private func setReroute(_ o: RerouteOffer?) {
@@ -1734,8 +1823,10 @@ struct PlannerView: View {
     private func homeLanes(_ p: PathOption, itinerary it: Itinerary?, now: Double, originName: String) -> AnyView? {
         guard laneHome, let it, let index = data.index else { return nil }
         let pos = routeStarted ? riderPosition : nil
+        var reasons: [String: String] = [:]
+        if let r = reroute, let why = r.effectiveReason { reasons[r.faster.option.id] = why }
         let lanes = routeLanes(current: p, currentIt: it, alternatives: laneAlts, unplaced: laneUnplaced, behind: laneBehind,
-                               affinity: habitAffinity, order: listOrder,
+                               affinity: habitAffinity, order: listOrder, arriveByTs: arriveByTs, reasons: reasons,
                                at: pos, now: now, station: { index.stationOf($0) })
         // the hold dragging on, while the times assume it ends as usual: how much later the route in hand would be in
         let tail = data.scenario == "baseline" ? outlook?.dragsOn.flatMap { $0 > it.arriveTs + 30 ? $0 : nil } : nil
@@ -2088,11 +2179,23 @@ func journeySegments(_ option: PathOption) -> [BarSeg] {
 struct RouteOptionRow: View {
     let option: PathOption
     let selected: Bool
+    var arriveByTs: Double? = nil
+    var reason: String? = nil
+
+    private var safetyBadge: (text: String, color: Color)? {
+        guard let deadline = arriveByTs, let it = option.live else { return nil }
+        let p = it.transferRisk?.arriveByProb(deadline) ?? (it.arriveTs <= deadline ? 1.0 : 0.0)
+        let pct = max(0, min(100, Int((p * 100.0).rounded())))
+        let color: Color = p >= 0.85 ? .green : (p >= 0.60 ? .orange : .red)
+        return ("\(pct)% safe", color)
+    }
 
     var body: some View {
+        let callout = option.live?.transferRisk?.catchCallout
+        let lineReason = reason ?? callout
         WayCard(legs: option.legs.map(\.routes), subtitle: subtitle, minutes: Fmt.minTxt(option.live?.totalSec ?? option.expectedSec),
                 arrive: option.live.map { "in \(Fmt.hhmm($0.arriveTs))" }, selected: selected,
-                spoken: "\(option.label), \(subtitle)")
+                spoken: "\(option.label), \(subtitle)", reason: lineReason, badge: safetyBadge)
     }
 
     /// "change at Jay St · next 9:31" or "direct · no train in the feeds yet".
@@ -2112,6 +2215,8 @@ struct WayCard<Bar: View>: View {
     var arrive: String? = nil
     let selected: Bool
     var spoken: String = ""
+    var reason: String? = nil
+    var badge: (text: String, color: Color)? = nil
     @ViewBuilder var bar: () -> Bar
 
     var body: some View {
@@ -2128,10 +2233,26 @@ struct WayCard<Bar: View>: View {
                 }
                 Spacer(minLength: 8)
                 VStack(alignment: .trailing, spacing: 2) {
-                    Text(minutes).font(.title3.bold()).monospacedDigit()
+                    HStack(spacing: 5) {
+                        if let b = badge {
+                            Text(b.text)
+                                .font(.caption2.weight(.semibold))
+                                .padding(.horizontal, 6).padding(.vertical, 2)
+                                .background(Capsule().fill(b.color.opacity(0.16)))
+                                .foregroundStyle(b.color)
+                        }
+                        Text(minutes).font(.title3.bold()).monospacedDigit()
+                    }
                     if let a = arrive { Text(a).font(.caption).foregroundStyle(.secondary).monospacedDigit() }
                 }
                 .layoutPriority(1)
+            }
+            if let r = reason, !r.isEmpty {
+                Text(r)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(Color.orange)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
             }
             bar()
         }
@@ -2145,8 +2266,68 @@ struct WayCard<Bar: View>: View {
 }
 
 extension WayCard where Bar == EmptyView {
-    init(legs: [[String]], subtitle: String, minutes: String, arrive: String? = nil, selected: Bool, spoken: String = "") {
-        self.init(legs: legs, subtitle: subtitle, minutes: minutes, arrive: arrive, selected: selected, spoken: spoken, bar: { EmptyView() })
+    init(legs: [[String]], subtitle: String, minutes: String, arrive: String? = nil, selected: Bool, spoken: String = "",
+         reason: String? = nil, badge: (text: String, color: Color)? = nil) {
+        self.init(legs: legs, subtitle: subtitle, minutes: minutes, arrive: arrive, selected: selected, spoken: spoken,
+                  reason: reason, badge: badge, bar: { EmptyView() })
+    }
+}
+
+/// Compact time-picker sheet for Arrive-By ranking (`max P(A <= T*)`).
+struct ArriveBySheet: View {
+    let now: Double
+    @Binding var target: Date
+    @Binding var enabled: Bool
+    let onApply: () -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Target arrival time") {
+                    DatePicker("Arrive by", selection: $target, displayedComponents: .hourAndMinute)
+                        .datePickerStyle(.wheel)
+                        .labelsHidden()
+                        .frame(maxWidth: .infinity)
+                    HStack(spacing: 8) {
+                        ForEach([20, 30, 45, 60], id: \.self) { m in
+                            Button("+\(m)m") {
+                                target = Date(timeIntervalSince1970: now + Double(m * 60))
+                            }
+                            .buttonStyle(.bordered).controlSize(.small)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .center)
+                }
+                Section {
+                    Text("Ranks every route by its on-time probability P(arrive ≤ target), accounting for bimodal transfer catch risk.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                if enabled {
+                    Section {
+                        Button("Switch back to Fastest", role: .destructive) {
+                            enabled = false
+                            onApply()
+                            dismiss()
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Arrive by")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Apply") {
+                        enabled = true
+                        onApply()
+                        dismiss()
+                    }
+                    .bold()
+                }
+            }
+        }
+        .presentationDetents([.medium])
     }
 }
 

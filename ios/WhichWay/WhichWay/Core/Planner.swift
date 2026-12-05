@@ -52,6 +52,8 @@ struct Itinerary: Identifiable {
     var catchesStanding = false
     /// The line of the train after the connection (`nextIfMissedSec` after it): the one to take if it is missed.
     var nextIfMissedRoute: String? = nil
+    /// Structured bimodal transfer-risk and arrival-distribution summary when available.
+    var transferRisk: TransferRiskSummary? = nil
 }
 
 /// The connection at a change for a rider ready to board at `ready`: the first train of the next leg whose doors open
@@ -125,7 +127,8 @@ func pathTrips(boards: [String: LineBoard], schedule: ClientSchedule, option: Pa
     if option.legs.count == 1 {
         let its = firstLeg(maxN + 8).map { t in
             Itinerary(legs: [t], boardTs: t.boardTs, arriveTs: t.arriveTs, totalSec: t.arriveTs - now, walkSec: 0, waitAtTransferSec: nil, connectionMarginSec: nil,
-                      nextIfMissedSec: nil, schedRideSec: sched, rideVsSchedSec: t.rideSec - sched)
+                      nextIfMissedSec: nil, schedRideSec: sched, rideVsSchedSec: t.rideSec - sched,
+                      transferRisk: TransferRisk.directSummary(leg: t))
         }
         return Array(its.sorted { $0.arriveTs < $1.arriveTs }.prefix(maxN))
     }
@@ -144,10 +147,18 @@ func pathTrips(boards: [String: LineBoard], schedule: ClientSchedule, option: Pa
         let b = c.train
         seen.insert(b.train.tripId)
         let next = seconds.first(where: { $0.boardTs > b.boardTs })
+        let cands = Array(seconds.filter { $0.boardTs >= b.boardTs - 1e-6 }.prefix(4))
+        let risk = TransferRisk.summary(
+            leg1: a,
+            transfer: transfer,
+            connections: cands,
+            walkSec: walk,
+            fallbackHeadwaySec: option.wait2Sec > 0 ? option.wait2Sec * 2 : nil
+        )
         out.append(Itinerary(legs: [a, b], boardTs: a.boardTs, arriveTs: b.arriveTs, totalSec: b.arriveTs - now, walkSec: walk,
                              waitAtTransferSec: max(0, b.boardTs - a.arriveTs), connectionMarginSec: c.marginSec,
                              nextIfMissedSec: next.map { $0.boardTs - b.boardTs }, schedRideSec: sched, rideVsSchedSec: (b.arriveTs - a.boardTs) - sched,
-                             catchesStanding: c.standing, nextIfMissedRoute: next?.train.route))
+                             catchesStanding: c.standing, nextIfMissedRoute: next?.train.route, transferRisk: risk))
     }
     return Array(out.sorted { $0.arriveTs < $1.arriveTs }.prefix(maxN))
 }
@@ -183,7 +194,8 @@ func ridingItinerary(boards: [String: LineBoard], schedule: ClientSchedule, opti
     let sched = Double(option.schedSec)
     if leg == option.legs.count - 1 {
         return Itinerary(legs: [a], boardTs: board, arriveTs: a.arriveTs, totalSec: a.arriveTs - now, walkSec: 0, waitAtTransferSec: nil, connectionMarginSec: nil,
-                         nextIfMissedSec: nil, schedRideSec: sched, rideVsSchedSec: a.rideSec - sched)
+                         nextIfMissedSec: nil, schedRideSec: sched, rideVsSchedSec: a.rideSec - sched,
+                         transferRisk: TransferRisk.directSummary(leg: a))
     }
     guard leg == 0, option.legs.count == 2, let transfer = option.transfer else { return nil }
     let walk = transfer.plannedSec
@@ -197,10 +209,18 @@ func ridingItinerary(boards: [String: LineBoard], schedule: ClientSchedule, opti
     if let c = connection(seconds, ready: earliest, transfer: transfer) {
         let b = c.train
         let next = seconds.first(where: { $0.boardTs > b.boardTs })
+        let cands = Array(seconds.filter { $0.boardTs >= b.boardTs - 1e-6 }.prefix(4))
+        let risk = TransferRisk.summary(
+            leg1: a,
+            transfer: transfer,
+            connections: cands,
+            walkSec: walk,
+            fallbackHeadwaySec: option.wait2Sec > 0 ? option.wait2Sec * 2 : nil
+        )
         return Itinerary(legs: [a, b], boardTs: board, arriveTs: b.arriveTs, totalSec: b.arriveTs - now, walkSec: walk,
                          waitAtTransferSec: max(0, b.boardTs - a.arriveTs), connectionMarginSec: c.marginSec,
                          nextIfMissedSec: next.map { $0.boardTs - b.boardTs }, schedRideSec: sched, rideVsSchedSec: (b.arriveTs - board) - sched,
-                         catchesStanding: c.standing, nextIfMissedRoute: next?.train.route)
+                         catchesStanding: c.standing, nextIfMissedRoute: next?.train.route, transferRisk: risk)
     }
     let ride2 = Double(option.legs[1].schedRideSec ?? 0)
     let arrive2 = earliest + option.wait2Sec + ride2
@@ -373,6 +393,52 @@ struct ArrivalMixtureComponent: Equatable {
     var arrive: LegWindow
 }
 
+/// Structured bimodal transfer-risk and arrival-distribution summary attached to itineraries, ranked routes, and lanes.
+struct TransferRiskSummary: Equatable {
+    /// Probability of catching the planned connecting train (`1.0` for direct rides).
+    var catchProb: Double
+    /// Expected final arrival timestamp `E[A]` under the arrival mixture.
+    var expectedArriveTs: Double
+    /// 90th-percentile final arrival timestamp `Q_0.9(A)` under the arrival mixture.
+    var p90ArriveTs: Double
+    /// Extra seconds incurred if the planned connection is missed (`0` for direct rides).
+    var missPenaltySec: Double
+    /// Arrival timestamp on the missed-connection branch (next train after the planned connection); nil when direct.
+    var missBranchArriveTs: Double?
+    /// Concise 1-line causal transfer risk text, e.g. `"85% catch at W 4 St · miss +8m"`.
+    var causalReason: String?
+    /// Transfer station name when this summary describes a 2-leg transfer; nil for direct rides.
+    var station: String? = nil
+    /// Normalized mixture components for exact `arriveByProb(_:)`.
+    var components: [ArrivalMixtureComponent] = []
+
+    /// Exact arrive-by probability `P(A <= deadlineTs)` under the bimodal mixture.
+    func arriveByProb(_ deadlineTs: Double) -> Double {
+        if !components.isEmpty {
+            var p = 0.0
+            for c in components where c.prob > 0 { p += c.prob * c.arrive.cdf(deadlineTs) }
+            return min(max(p, 0.0), 1.0)
+        }
+        let spread = max(0.0, p90ArriveTs - expectedArriveTs)
+        if spread <= 1e-6 { return deadlineTs >= expectedArriveTs ? 1.0 : 0.0 }
+        let sigma = spread / TransferRisk.z90
+        return min(max(TransferRisk.normalCDF((deadlineTs - expectedArriveTs) / sigma), 0.0), 1.0)
+    }
+
+    /// Concise bimodal callout for cards/lanes (`"85% catch at W 4 St · miss +8m"`), nil when safe or direct.
+    var catchCallout: String? {
+        guard let st = station, catchProb < 0.95, missPenaltySec >= 60 else { return nil }
+        let pct = max(1, min(99, Int((catchProb * 100).rounded())))
+        let missMin = max(1, Int((missPenaltySec / 60.0).rounded()))
+        return "\(pct)% catch at \(st) · miss +\(missMin)m"
+    }
+
+    /// True when the miss-branch tail should be drawn on `LaneBar` (`catchProb < 0.90 && missPenaltySec >= 180`).
+    var showsMissBranch: Bool {
+        station != nil && catchProb < 0.90 && missPenaltySec >= 180 && missBranchArriveTs != nil
+    }
+}
+
 /// Exact analytical transfer-catch distribution and bimodal arrival summary.
 struct TransferRiskResult: Equatable {
     /// Catch probability `P(catch T2^(m) | T1)` for each candidate connection in ascending departure order.
@@ -508,6 +574,90 @@ enum TransferRisk {
             standingCatchSec: transfer.acrossPlatform ? TransferTiming.standingCatchSec : 0.0,
             connections: opts,
             fallbackHeadwaySec: fallbackHeadwaySec
+        )
+    }
+
+    /// Structured summary for a 1-leg direct ride when an arrival window is known.
+    static func directSummary(leg: TripCandidate) -> TransferRiskSummary? {
+        guard leg.arriveLoTs != nil || leg.arriveHiTs != nil else { return nil }
+        let w = LegWindow(p10: leg.arriveLoTs ?? leg.arriveTs, p50: leg.arriveTs, p90: leg.arriveHiTs ?? leg.arriveTs)
+        return TransferRiskSummary(
+            catchProb: 1.0,
+            expectedArriveTs: w.mean,
+            p90ArriveTs: w.p90,
+            missPenaltySec: 0.0,
+            missBranchArriveTs: nil,
+            causalReason: nil,
+            station: nil,
+            components: [ArrivalMixtureComponent(prob: 1.0, arrive: w)]
+        )
+    }
+
+    /// Structured bimodal summary for a 2-leg transfer ride, suitable for `RouteRank`, `RouteLanes`, and thin views.
+    static func summary(
+        leg1: TripCandidate,
+        transfer: PathTransfer,
+        connections: [TripCandidate],
+        walkSec: Double? = nil,
+        walkStdSec: Double = 0.0,
+        fallbackHeadwaySec: Double? = nil
+    ) -> TransferRiskSummary? {
+        let sorted = connections.sorted { $0.boardTs < $1.boardTs }
+        guard let first = sorted.first,
+              let res = evaluate(leg1: leg1, transfer: transfer, connections: sorted, walkSec: walkSec, walkStdSec: walkStdSec, fallbackHeadwaySec: fallbackHeadwaySec) else {
+            return nil
+        }
+        let missArr: Double
+        if sorted.count >= 2 {
+            missArr = max(sorted[1].arriveTs, first.arriveTs + max(0.0, sorted[1].boardTs - first.boardTs))
+        } else {
+            let hw = (fallbackHeadwaySec ?? 0) > 0 ? fallbackHeadwaySec! : defaultFallbackHeadwaySec
+            missArr = first.arriveTs + hw
+        }
+        let missPenalty = max(0.0, missArr - first.arriveTs)
+        var reason: String? = nil
+        if res.catchFirstProb < 0.95, missPenalty >= 60 {
+            let pct = max(1, min(99, Int((res.catchFirstProb * 100).rounded())))
+            let missMin = max(1, Int((missPenalty / 60.0).rounded()))
+            reason = "\(pct)% catch at \(transfer.station) · miss +\(missMin)m"
+        }
+        return TransferRiskSummary(
+            catchProb: res.catchFirstProb,
+            expectedArriveTs: res.expectedArriveTs,
+            p90ArriveTs: res.p90ArriveTs,
+            missPenaltySec: missPenalty,
+            missBranchArriveTs: missPenalty > 0 ? missArr : nil,
+            causalReason: reason,
+            station: transfer.station,
+            components: res.components
+        )
+    }
+
+    /// Build a `TransferRiskSummary` directly from an already-evaluated `TransferRiskResult` (for ranking / unit tests).
+    static func summary(
+        from result: TransferRiskResult,
+        station: String? = nil,
+        plannedArriveTs: Double? = nil,
+        missBranchArriveTs: Double? = nil
+    ) -> TransferRiskSummary {
+        let base = plannedArriveTs ?? result.components.first?.arrive.p50 ?? result.p50ArriveTs
+        let missArr = missBranchArriveTs ?? (result.components.count > 1 ? result.components[1].arrive.p50 : nil)
+        let missPenalty = missArr.map { max(0.0, $0 - base) } ?? 0.0
+        var reason: String? = nil
+        if let st = station, result.catchFirstProb < 0.95, missPenalty >= 60 {
+            let pct = max(1, min(99, Int((result.catchFirstProb * 100).rounded())))
+            let missMin = max(1, Int((missPenalty / 60.0).rounded()))
+            reason = "\(pct)% catch at \(st) · miss +\(missMin)m"
+        }
+        return TransferRiskSummary(
+            catchProb: result.catchFirstProb,
+            expectedArriveTs: result.expectedArriveTs,
+            p90ArriveTs: result.p90ArriveTs,
+            missPenaltySec: missPenalty,
+            missBranchArriveTs: missPenalty > 0 ? missArr : nil,
+            causalReason: reason,
+            station: station,
+            components: result.components
         )
     }
 

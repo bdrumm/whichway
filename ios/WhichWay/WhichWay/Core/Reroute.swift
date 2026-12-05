@@ -25,6 +25,8 @@ struct FasterRoute {
     /// The first thing the rider does differently: the stop where they leave the train in hand (on the train), the
     /// first train they board otherwise.
     var actionTs: Double
+    /// Concise 1-line causal explanation derived from holds/stalls/delays/alerts/transfer risk on `current`.
+    var reason: String? = nil
 }
 
 enum Reroute {
@@ -113,12 +115,87 @@ private func firstAction(_ it: Itinerary, at pos: RiderPosition, sameAlighting: 
     return it.boardTs
 }
 
+/// Concise 1-line causal reason why `alt` beats `current` right now, derived from active holds/stalls on `current`'s
+/// trains or corridor, live delay alerts, slow rides, or risky transfers:
+/// e.g. `"F held 4m at Bergen St → R is 5m faster"`.
+func rerouteReason(
+    current: PathOption,
+    currentIt: Itinerary?,
+    faster: FasterRoute,
+    boards: [String: LineBoard],
+    alerts: [RouteAlert] = []
+) -> String {
+    let savedMin = max(1, Int((faster.savedSec / 60.0).rounded()))
+    let altRoute = faster.itinerary.legs.first?.train.route ?? faster.option.legs.first?.primaryRoute ?? faster.option.label
+    let altText = "\(altRoute) is \(savedMin)m faster"
+
+    // 1. Direct hold or stall on the current itinerary's trains first, then on the current route's boards.
+    let currentTrainIds = Set((currentIt?.legs ?? []).map { $0.train.id })
+    var heldMatch: (route: String, stop: String, sinceSec: Double, stalled: Bool)? = nil
+    for leg in currentIt?.legs ?? [] {
+        if let p = leg.train.position, p.holding || p.stalled {
+            heldMatch = (leg.train.route, p.stopName, p.sinceSec, p.stalled)
+            break
+        }
+    }
+    if heldMatch == nil {
+        for leg in current.legs {
+            for k in leg.keys {
+                guard let b = boards[k], let ix = leg.idx[k] else { continue }
+                if let t = b.trains.first(where: {
+                    ($0.position?.holding == true || $0.position?.stalled == true) &&
+                    (currentTrainIds.contains($0.id) || ($0.nextIdx >= max(0, ix.from - 6) && $0.nextIdx <= ix.to))
+                }), let p = t.position {
+                    heldMatch = (t.route, p.stopName, p.sinceSec, p.stalled)
+                    break
+                }
+            }
+            if heldMatch != nil { break }
+        }
+    }
+    if let h = heldMatch {
+        let m = max(1, Int((h.sinceSec / 60.0).rounded()))
+        let verb = h.stalled ? "stalled \(m)m near \(h.stop)" : "held \(m)m at \(h.stop)"
+        return "\(h.route) \(verb) → \(altText)"
+    }
+
+    // 2. Active delay alert touching current route's lines (not shared by the faster route).
+    let curRoutes = Set(current.legs.flatMap(\.routes))
+    let altRoutes = Set(faster.option.legs.flatMap(\.routes))
+    let curOnlyRoutes = curRoutes.subtracting(altRoutes)
+    if let a = alerts.first(where: { $0.kind == "delay" && $0.routes.contains(where: { curOnlyRoutes.contains($0) }) }) {
+        let r = a.routes.first(where: { curOnlyRoutes.contains($0) }) ?? current.legs.first?.primaryRoute ?? ""
+        return "\(r) delay alert → \(altText)"
+    }
+
+    // 3. Running significantly slower than schedule on current itinerary.
+    if let mine = currentIt {
+        let rideSlow = mine.legs.reduce(0.0) { $0 + ($1.rideVsSchedSec ?? 0.0) }
+        if rideSlow >= 180 {
+            let slowMin = max(1, Int((rideSlow / 60.0).rounded()))
+            let r = mine.legs.first?.train.route ?? current.legs.first?.primaryRoute ?? ""
+            return "\(r) running \(slowMin)m slow → \(altText)"
+        }
+        // 4. Risky/tight transfer on current route.
+        if let risk = mine.transferRisk, let st = risk.station, risk.catchProb < 0.85 {
+            let pct = max(1, min(99, Int((risk.catchProb * 100).rounded())))
+            return "\(pct)% transfer at \(st) → \(altText)"
+        }
+    }
+
+    // 5. Clean headway/schedule advantage.
+    if let mine = currentIt, faster.itinerary.boardTs + 90 < mine.boardTs {
+        return "\(altRoute) departs sooner → \(altText)"
+    }
+    return altText
+}
+
 /// The route to offer the rider instead of `current`, from where they are: the earliest arrival among `options`
 /// that saves at least `Reroute.offerSec` and leaves time to act on its first step. `keeping`: the id of the one on
 /// offer now, which stays while it saves `Reroute.keepSec` unless another beats it by `Reroute.replaceSec`. Nil
 /// when the route in hand is as good as any, or its own arrival is not known.
 func fasterRoute(current: PathOption, options: [PathOption], at pos: RiderPosition, boards: [String: LineBoard], schedule: ClientSchedule,
-                 station: (String) -> String, now: Double, keeping: String? = nil) -> FasterRoute? {
+                 station: (String) -> String, now: Double, keeping: String? = nil, alerts: [RouteAlert] = []) -> FasterRoute? {
     guard let mine = currentItinerary(boards: boards, schedule: schedule, option: current, at: pos, now: now) else { return nil }
     var found: [FasterRoute] = []
     for p in options where p.id != current.id && continuesFrom(p, current: current, at: pos, station: station) {
@@ -129,7 +206,9 @@ func fasterRoute(current: PathOption, options: [PathOption], at pos: RiderPositi
         if case let .onTrain(leg, c) = pos, let a = p.legs[leg].idx[c.key]?.to, let b = current.legs[leg].idx[c.key]?.to { sameAlighting = a == b }
         let act = firstAction(it, at: pos, sameAlighting: sameAlighting)
         guard act - now >= Reroute.reactSec else { continue }
-        found.append(FasterRoute(option: p, itinerary: it, currentArriveTs: mine.arriveTs, actionTs: act))
+        var cand = FasterRoute(option: p, itinerary: it, currentArriveTs: mine.arriveTs, actionTs: act)
+        cand.reason = rerouteReason(current: current, currentIt: mine, faster: cand, boards: boards, alerts: alerts)
+        found.append(cand)
     }
     guard let best = found.min(by: { $0.itinerary.arriveTs < $1.itinerary.arriveTs }) else { return nil }
     if let k = keeping, let kept = found.first(where: { $0.option.id == k }), kept.savedSec >= Reroute.keepSec,

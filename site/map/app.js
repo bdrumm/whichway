@@ -1,8 +1,9 @@
 // WhichWay Atlas: every train in the network live on a map, with line insights (left), the insights feed,
 // a trip planner, station boards and the system research (right), and a timeline to replay the day.
 import { fmt, stringline, heatmap, lineChart, barChart } from "../charts.js";
-import { enumeratePaths, pathTrips, predictBoard } from "../rt-client.js";
-import { resolveDataBase, makeLoader, createEngine, routeHealth, baseRoute, routeColor, routeSort, DARK_TEXT, schedGapAt, isGap } from "./engine.js";
+import { enumeratePaths, pathTrips, legTrips, schedHeadwayAt, predictBoard } from "../rt-client.js";
+import { resolveDataBase, makeLoader, createEngine, routeHealth, baseRoute, routeColor, routeSort, DARK_TEXT, schedGapAt, isGap,
+  legWindow, evaluateTransferRisk, directArrivalRisk, riskAdjustedTs, computeArriveByPlan } from "./engine.js";
 import { bboxOf } from "./geo.js";
 
 // ---------------------------------------------------------------- small helpers
@@ -39,7 +40,24 @@ function toast(msg, ms = 3500) { const t = $("#toast"); t.textContent = msg; t.h
 
 // ---------------------------------------------------------------- state
 const S = { colorBy: "route", layers: { trains: true, stations: true, labels: true, hotspots: false, incidents: true },
-  line: null, dir: "S", train: null, follow: false, station: null, tab: "feed", feed: "all", from: null, to: null, opt: 0, replay: null, lineSort: "map" };
+  line: null, dir: "S", train: null, follow: false, station: null, tab: "feed", feed: "all", from: null, to: null, opt: 0,
+  scenario: "baseline", arriveBy: "", replay: null, lineSort: "map" };
+const SAVED_COMMUTES_KEY = "whichway.savedCommutes.v1";
+function loadSavedCommutes() {
+  try { const raw = localStorage.getItem(SAVED_COMMUTES_KEY); const arr = raw ? JSON.parse(raw) : []; return Array.isArray(arr) ? arr.filter(c => c && c.from && c.to) : []; } catch { return []; }
+}
+function storeSavedCommutes(list) {
+  try { localStorage.setItem(SAVED_COMMUTES_KEY, JSON.stringify(list.slice(0, 12))); } catch {}
+}
+function parseArriveByTs(hhmmStr, now) {
+  const m = String(hhmmStr || "").match(/^(\d{1,2}):(\d{2})$/);
+  if (!m) return null;
+  const hh = Number(m[1]), mm = Number(m[2]);
+  if (hh < 0 || hh > 23 || mm < 0 || mm > 59) return null;
+  let ts = nyDayStart(now) + hh * 3600 + mm * 60;
+  if (ts < now - 7200) ts += 86400; // roll past-day time to tomorrow
+  return ts;
+}
 const D = {};          // published tables
 let load = null, dataBase = "", dataSource = "";
 let E = null, map = null, mapReady = false, health = new Map(), stopLngLat = new Map();
@@ -59,6 +77,8 @@ function readHash() {
   if (q.get("line")) S.line = q.get("line"); if (q.get("dir")) S.dir = q.get("dir");
   if (q.get("station")) S.station = q.get("station"); if (q.get("tab")) S.tab = q.get("tab");
   if (q.get("from")) S.from = q.get("from"); if (q.get("to")) S.to = q.get("to");
+  if (["baseline", "hold_persists", "clears_now"].includes(q.get("scenario"))) S.scenario = q.get("scenario");
+  if (q.get("arriveBy")) S.arriveBy = q.get("arriveBy");
 }
 function writeHash() {
   const q = new URLSearchParams();
@@ -66,6 +86,8 @@ function writeHash() {
   if (S.station) q.set("station", S.station);
   if (S.tab !== "feed") q.set("tab", S.tab);
   if (S.from) q.set("from", S.from); if (S.to) q.set("to", S.to);
+  if (S.scenario && S.scenario !== "baseline") q.set("scenario", S.scenario);
+  if (S.arriveBy) q.set("arriveBy", S.arriveBy);
   history.replaceState(null, "", `${location.pathname}${location.search}${q.toString() ? "#" + q : ""}`);
 }
 
@@ -409,12 +431,20 @@ function trainCard(box) {
   const lb = h("button", "btn", `${LABEL[t.route] || t.route} line insights`, btns); lb.type = "button"; lb.addEventListener("click", () => { S.dir = t.dir; selectLine(baseRoute(t.route), { fit: false }); });
 }
 /** Apply client_model predictions (calibration, carry, hold survival, headway cascade) to a live line board. */
-function predictedBoard(L, now) {
+function predictedBoard(L, now, scenario = "baseline") {
   if (!L || !L.board) return null;
   if (!E || !E.model || L.mode === "scheduled") return L.board;
-  if (L._predBoard && L._predNow === E.boardNow && L._predModel === E.model) return L._predBoard;
-  const pb = predictBoard(L.board, L.line, E.model, now);
-  const byTrip = new Map((pb.baseline ? pb.baseline.trains : []).map(p => [p.trip_id, p]));
+  if (L._predNow !== E.boardNow || L._predModel !== E.model) {
+    L._predRaw = predictBoard(L.board, L.line, E.model, now);
+    L._predBoards = {};
+    L._predNow = E.boardNow;
+    L._predModel = E.model;
+  }
+  const key = scenario || "baseline";
+  if (L._predBoards[key]) return L._predBoards[key];
+  const pb = L._predRaw;
+  const sc = pb[key] || pb.baseline;
+  const byTrip = new Map((sc ? sc.trains : []).map(p => [p.trip_id, p]));
   const trains = L.board.trains.map(t => {
     const pr = byTrip.get(t.trip_id);
     if (!pr || !pr.points.length) return t;
@@ -422,10 +452,9 @@ function predictedBoard(L, now) {
     const predByIdx = new Map(pr.points.map(pt => [pt.idx, pt]));
     return { ...t, feed_points: t.points, points, eta_ts: points[0][1], pred: pr, predByIdx };
   });
-  L._predBoard = { ...L.board, trains, predictions: pb };
-  L._predNow = E.boardNow;
-  L._predModel = E.model;
-  return L._predBoard;
+  const board = { ...L.board, trains, predictions: pb, scenario: key };
+  L._predBoards[key] = board;
+  return board;
 }
 function stationBoard(st, now, maxN = 12) {
   const out = [];
@@ -669,6 +698,57 @@ function renderFeed(body) {
 let pickTarget = null;
 function setEndpoint(which, id) { S[which] = id; S.opt = 0; pickTarget = which === "from" && !S.to ? "to" : null; writeHash(); routeFormBuilt = false; renderRight(); }
 function stationLabel(id) { const st = E.stations.stations.get(id); return st ? st.name : ""; }
+function legArriveWindow(leg, pathLeg) {
+  const pair = pathLeg && pathLeg.idx ? pathLeg.idx[leg.key] : null;
+  const toIdx = pair ? pair[1] : null;
+  const pt = toIdx != null && leg.predByIdx ? leg.predByIdx.get(toIdx) : null;
+  if (pt && pt.lo_ts != null && pt.hi_ts != null) return legWindow(pt.lo_ts, leg.arrive_ts, pt.hi_ts);
+  // Modest asymmetric default window when model bands are absent (e.g., scheduled fallback)
+  const spread = Math.max(45, Math.min(240, 0.08 * (leg.ride_sec || 600)));
+  return legWindow(leg.arrive_ts - 0.6 * spread, leg.arrive_ts, leg.arrive_ts + 1.2 * spread);
+}
+function evaluateItineraryRisk(it, o, boards, now, hw2Sec) {
+  if (it.legs.length === 1) {
+    const w = legArriveWindow(it.legs[0], o.legs[0]);
+    return directArrivalRisk(w.p10, w.p50, w.p90);
+  }
+  const l0 = it.legs[0], l1 = it.legs[1];
+  const leg1W = legArriveWindow(l0, o.legs[0]);
+  const seconds = legTrips(boards, E.schedule, o.legs[1], now, 40).filter(s => s.board_ts >= l1.board_ts - 1).slice(0, 4);
+  const cands = (seconds.length ? seconds : [l1]).map(s => ({
+    id: `${s.key}|${s.trip_id}`,
+    route: s.route,
+    boardTs: s.board_ts,
+    arrive: legArriveWindow(s, o.legs[1]),
+  }));
+  const across = o.transfer && o.transfer.stop === o.transfer.stop2;
+  const walkSec = across ? Math.max(o.transfer.walk_sec || 0, 15) : (o.transfer ? o.transfer.walk_sec : 0);
+  return evaluateTransferRisk({
+    leg1Arrive: leg1W,
+    walkSec,
+    standingCatchSec: across ? 20 : 0,
+    connections: cands,
+    fallbackHeadwaySec: hw2Sec || 480,
+  });
+}
+function renderSavedCommutesBar(parent) {
+  const saved = loadSavedCommutes();
+  if (!saved.length) return;
+  const bar = h("div", "saved-commutes", null, parent);
+  for (const c of saved) {
+    const chip = h("span", "saved-chip", null, bar);
+    const go = h("button", null, c.label || `${stationLabel(c.from)} → ${stationLabel(c.to)}`, chip);
+    go.type = "button";
+    go.addEventListener("click", () => { S.from = c.from; S.to = c.to; S.opt = 0; writeHash(); routeFormBuilt = false; renderRight(); });
+    const rm = h("button", "rm", "×", chip);
+    rm.type = "button"; rm.setAttribute("aria-label", `Remove saved commute ${go.textContent}`);
+    rm.addEventListener("click", e => {
+      e.stopPropagation();
+      storeSavedCommutes(loadSavedCommutes().filter(x => !(x.from === c.from && x.to === c.to)));
+      routeFormBuilt = false; renderRight();
+    });
+  }
+}
 function renderRoute(body) {
   if (!routeFormBuilt) {
     body.replaceChildren(); routeFormBuilt = true;
@@ -683,7 +763,50 @@ function renderRoute(body) {
     const tools = h("div", "route-tools", null, form);
     const sw = h("button", "btn", "⇅ Swap", tools); sw.type = "button"; sw.style.flex = "none";
     sw.addEventListener("click", () => { [S.from, S.to] = [S.to, S.from]; S.opt = 0; writeHash(); routeFormBuilt = false; renderRight(); });
-    h("span", null, "or click stations on the map", tools);
+    if (S.from && S.to) {
+      const saved = loadSavedCommutes();
+      const isSaved = saved.some(x => x.from === S.from && x.to === S.to);
+      const sv = h("button", `btn${isSaved ? " primary" : ""}`, isSaved ? "★ Saved" : "☆ Save", tools);
+      sv.type = "button"; sv.style.flex = "none";
+      sv.addEventListener("click", () => {
+        const cur = loadSavedCommutes();
+        if (cur.some(x => x.from === S.from && x.to === S.to)) {
+          storeSavedCommutes(cur.filter(x => !(x.from === S.from && x.to === S.to)));
+          toast("Removed saved commute");
+        } else {
+          cur.unshift({ from: S.from, to: S.to, label: `${stationLabel(S.from)} → ${stationLabel(S.to)}` });
+          storeSavedCommutes(cur);
+          toast("Saved commute");
+        }
+        routeFormBuilt = false; renderRight();
+      });
+    }
+    h("span", null, "or click stations on map", tools);
+
+    // Hold scenario toggle (Typical / Persists / Clears) + Arrive-By (90% safe) time input
+    const ctrls = h("div", "route-controls", null, form);
+    const scenRow = h("div", "route-ctrl-row", null, ctrls);
+    h("span", null, "If held:", scenRow);
+    const seg = h("div", "seg", null, scenRow); seg.setAttribute("role", "radiogroup"); seg.setAttribute("aria-label", "Hold scenario");
+    for (const [val, txt] of [["baseline", "Typical"], ["hold_persists", "Persists"], ["clears_now", "Clears"]]) {
+      const b = h("button", S.scenario === val ? "on" : "", txt, seg);
+      b.type = "button"; b.setAttribute("role", "radio"); b.setAttribute("aria-checked", String(S.scenario === val));
+      b.addEventListener("click", () => {
+        if (S.scenario === val) return;
+        S.scenario = val; writeHash(); routeFormBuilt = false; renderRight();
+      });
+    }
+    const abRow = h("div", "route-ctrl-row", null, ctrls);
+    h("span", null, "Arrive by (90% safe):", abRow);
+    const abWrap = h("div", "row", null, abRow); abWrap.style.gap = "5px";
+    const abInp = h("input", "arrive-by-input", null, abWrap);
+    abInp.type = "time"; abInp.value = S.arriveBy || ""; abInp.setAttribute("aria-label", "Arrive by time");
+    abInp.addEventListener("change", () => { S.arriveBy = abInp.value; S.opt = 0; writeHash(); routeFormBuilt = false; renderRight(); });
+    if (S.arriveBy) {
+      const clr = h("button", "link-btn", "Clear", abWrap); clr.type = "button";
+      clr.addEventListener("click", () => { S.arriveBy = ""; S.opt = 0; writeHash(); routeFormBuilt = false; renderRight(); });
+    }
+    renderSavedCommutesBar(body);
     h("div", "route-results", null, body);
   }
   const res = body.querySelector(".route-results"); res.replaceChildren();
@@ -691,29 +814,98 @@ function renderRoute(body) {
   const now = E.now();
   const opts = enumeratePaths(E.schedule, E.stations, S.from, S.to, 6);
   if (!opts.length) { h("div", "empty-s", "No route with at most one change between these stations.", res); drawPath([]); return; }
-  const boards = Object.fromEntries(Object.values(E.lines).map(L => [L.key, predictedBoard(L, now)]));
-  const ranked = opts.map(o => ({ o, its: pathTrips(boards, E.schedule, o, now, 3) })).sort((a, b) => ((a.its[0] || {}).arrive_ts ?? now + a.o.sched_sec + 1e6) - ((b.its[0] || {}).arrive_ts ?? now + b.o.sched_sec + 1e6));
-  if (S.opt >= ranked.length) S.opt = 0;
-  ranked.forEach(({ o, its }, i) => {
+  const boards = Object.fromEntries(Object.values(E.lines).map(L => [L.key, predictedBoard(L, now, S.scenario)]));
+  const deadlineTs = parseArriveByTs(S.arriveBy, now);
+  const entries = opts.map(o => {
+    const hw1Sec = schedHeadwayAt(E.schedule, E.lineSched, o.legs[0].keys, o.legs[0].from, now) || 480;
+    const hw2Sec = o.legs.length > 1 ? (schedHeadwayAt(E.schedule, E.lineSched, o.legs[1].keys, o.legs[1].from, now) || 480) : 0;
+    const rawIts = pathTrips(boards, E.schedule, o, now, 5);
+    const itineraries = rawIts.map(it => {
+      const risk = evaluateItineraryRisk(it, o, boards, now, hw2Sec);
+      const score = riskAdjustedTs(risk, it.arrive_ts);
+      const arriveProb = deadlineTs != null ? (risk ? risk.arriveByProb(deadlineTs) : (it.arrive_ts <= deadlineTs ? 1 : 0)) : null;
+      return { it, risk, score, arriveProb };
+    });
+    const best = itineraries[0] || null;
+    const bestProb = deadlineTs != null && itineraries.length ? Math.max(...itineraries.map(x => x.arriveProb ?? 0)) : null;
+    return { o, hw1Sec, hw2Sec, itineraries, best, bestProb };
+  });
+
+  // Sort by P(A <= T*) when Arrive-By is active, else by risk-adjusted J(path) = E[A] + 0.30*(Q_0.9 - E[A])!
+  entries.sort((a, b) => {
+    if (deadlineTs != null) {
+      const pa = a.best ? (a.best.arriveProb ?? 0) : -1, pb = b.best ? (b.best.arriveProb ?? 0) : -1;
+      if (Math.abs(pa - pb) > 0.01) return pb - pa;
+    }
+    const sa = a.best ? a.best.score : now + a.o.sched_sec + 1e6;
+    const sb = b.best ? b.best.score : now + b.o.sched_sec + 1e6;
+    return sa - sb;
+  });
+
+  if (deadlineTs != null) {
+    const plan = computeArriveByPlan({ entries, deadlineTs, now, targetProb: 0.90 });
+    if (plan) {
+      const box = h("div", `arrive-by-card${plan.mode === "live" && !plan.meetsTarget ? " warn" : ""}`, null, res);
+      if (plan.mode === "live") {
+        const leaveIn = Math.max(0, Math.round((plan.leaveByTs - now) / 60));
+        const pctSafe = Math.round(plan.prob * 100);
+        h("div", "ab-head", `Arrive by ${hhmm(deadlineTs)} · ${pctSafe}% safe`, box);
+        const routeStr = plan.option.legs.map(l => l.routes.join("/")).join(" → ");
+        h("div", null, plan.meetsTarget
+          ? `Leave by ${hhmm(plan.leaveByTs)} (in ${leaveIn} min) on ${routeStr} — arrives ${hhmm(plan.itinerary.arrive_ts)}.`
+          : `Best shot: leave at ${hhmm(plan.leaveByTs)} (in ${leaveIn} min) on ${routeStr} (${pctSafe}% on time, expected ${hhmm(plan.risk ? plan.risk.expectedArriveTs : plan.itinerary.arrive_ts)}).`, box);
+      } else {
+        h("div", "ab-head", `Arrive by ${hhmm(deadlineTs)} · 90% safe budget`, box);
+        h("div", null, `Be on the platform by ${hhmm(plan.leaveByTs)} — budget ${Math.round(plan.budgetSec / 60)} min (90% safe) vs ${Math.round(plan.typicalSec / 60)} min typical.`, box);
+      }
+    }
+  }
+
+  if (S.opt >= entries.length) S.opt = 0;
+  entries.forEach(({ o, itineraries, best: bestWrap }, i) => {
     const card = h("button", `opt${i === S.opt ? " sel" : ""}`, null, res); card.type = "button";
-    const best = its[0];
+    const best = bestWrap ? bestWrap.it : null;
+    const risk = bestWrap ? bestWrap.risk : null;
     const top = h("div", "top", null, card);
-    h("div", "big", best ? `${Math.round(best.total_sec / 60)} min` : `~${Math.round(o.sched_sec / 60)} min`, top);
-    h("div", "rng", best ? `leave in ${Math.max(0, Math.round((best.board_ts - now) / 60))} min · arrive ${hhmm(best.arrive_ts)}` : "no live train found: scheduled time", top);
+    const bigWrap = h("div", null, null, top);
+    h("span", "big", best ? `${Math.round(best.total_sec / 60)} min` : `~${Math.round(o.sched_sec / 60)} min`, bigWrap);
+    if (bestWrap && bestWrap.arriveProb != null) {
+      const pctSafe = Math.round(bestWrap.arriveProb * 100);
+      const cls = bestWrap.arriveProb >= 0.85 ? "good" : bestWrap.arriveProb >= 0.60 ? "warn" : "crit";
+      h("span", `safety-pill ${cls}`, `${pctSafe}% safe`, bigWrap);
+    }
+    const rightTop = h("div", "rng", null, top);
+    h("div", null, best ? `leave in ${Math.max(0, Math.round((best.board_ts - now) / 60))} min · arrive ${hhmm(best.arrive_ts)}` : "no live train found: scheduled time", rightTop);
+    if (risk && risk.p10ArriveTs != null && risk.p90ArriveTs != null && risk.p90ArriveTs - risk.p10ArriveTs >= 60) {
+      h("div", "win", `likely ${hhmm(risk.p10ArriveTs)}–${hhmm(risk.p90ArriveTs)}`, rightTop);
+    }
     const legs = h("div", "legs", null, card);
     o.legs.forEach((lg, li) => { if (li) h("span", null, `→ at ${o.transfer.station} →`, legs); for (const r of lg.routes.filter((v, k, a) => a.indexOf(v) === k)) bullet(r, legs, "sm"); });
     if (best) {
-      const bar = h("div", "legbar", null, card), tot = Math.max(1, best.arrive_ts - now);
-      const seg = (sec, color) => { const s = h("span", null, null, bar); s.style.flex = String(Math.max(0, sec) / tot); s.style.background = color; };
+      const bar = h("div", "legbar", null, card);
+      const barEnd = risk && risk.showsMissBranch && risk.missBranchArriveTs ? Math.max(best.arrive_ts, risk.missBranchArriveTs) : best.arrive_ts;
+      const tot = Math.max(1, barEnd - now);
+      const seg = (sec, color, cls = "") => { const s = h("span", cls, null, bar); s.style.flex = String(Math.max(0, sec) / tot); if (color) s.style.background = color; };
       seg(best.board_ts - now, cssVar("--grid"));
       best.legs.forEach((l, li) => { if (li) seg(best.legs[li].board_ts - best.legs[li - 1].arrive_ts, cssVar("--grid")); seg(l.arrive_ts - l.board_ts, routeColor(l.route)); });
-      if (its.length > 1) h("div", "deps", `Then ${its.slice(1).map(x => `leave ${hhmm(x.board_ts)}, arrive ${hhmm(x.arrive_ts)}`).join(" · ")}`, card);
-      if (best.connection_margin_sec != null) h("div", best.connection_margin_sec < 60 ? "warn-line" : "deps", `${best.connection_margin_sec < 60 ? "Tight connection" : "Connection"}: ${Math.round(best.connection_margin_sec)} s to spare ${best.walk_sec ? `after the ${Math.round(best.walk_sec / 60)} min walk` : "across the platform"}${best.next_if_missed_sec ? `; next one ${Math.round(best.next_if_missed_sec / 60)} min later` : ""}`, card);
+      if (risk && risk.showsMissBranch && risk.missBranchArriveTs > best.arrive_ts) {
+        seg(risk.missBranchArriveTs - best.arrive_ts, null, "miss-tail");
+      }
+      if (itineraries.length > 1) h("div", "deps", `Then ${itineraries.slice(1, 3).map(x => `leave ${hhmm(x.it.board_ts)}, arrive ${hhmm(x.it.arrive_ts)}`).join(" · ")}`, card);
+      if (best.connection_margin_sec != null) {
+        const catchPct = risk ? Math.max(1, Math.min(99, Math.round(risk.catchProb * 100))) : null;
+        const missMin = risk && risk.missPenaltySec >= 60 ? Math.round(risk.missPenaltySec / 60) : (best.next_if_missed_sec ? Math.round(best.next_if_missed_sec / 60) : null);
+        const risky = (risk && risk.catchProb < 0.85) || best.connection_margin_sec < 60;
+        const txt = catchPct != null && catchPct < 95 && o.transfer
+          ? `${catchPct}% catch at ${o.transfer.station}${missMin ? ` · miss +${missMin}m` : ""} (${Math.round(best.connection_margin_sec)} s margin)`
+          : `${best.connection_margin_sec < 60 ? "Tight connection" : "Connection"}: ${Math.round(best.connection_margin_sec)} s to spare ${best.walk_sec ? `after the ${Math.round(best.walk_sec / 60)} min walk` : "across the platform"}${missMin ? `; next +${missMin} min` : ""}`;
+        h("div", risky ? "warn-line" : "deps", txt, card);
+      }
     }
     // what could go wrong on this option
     const keys = o.legs.flatMap(l => l.keys), why = [];
     const bad = E.trains.filter(t => keys.includes(t.key) && t.position && (t.position.holding || t.position.stalled));
-    if (bad.length) why.push(`${bad.length} train${bad.length > 1 ? "s" : ""} held or stalled on these lines now`);
+    if (bad.length) why.push(`${bad.length} train${bad.length > 1 ? "s" : ""} held or stalled on these lines now${S.scenario !== "baseline" ? ` (scenario: ${S.scenario === "hold_persists" ? "persists" : "clears"})` : ""}`);
     const rts = [...new Set(o.legs.flatMap(l => l.routes.map(baseRoute)))];
     for (const a of liveAlerts().filter(a => a.kind === "delay" && (a.routes || []).some(rr => rts.includes(baseRoute(rr))))) why.push(`MTA alert: ${a.header}`);
     const scs = ((D.scorecard && D.scorecard.rows) || []).filter(row => o.legs.some(l => l.keys.includes(`${row.route}_${row.direction}`)));
@@ -722,7 +914,7 @@ function renderRoute(body) {
     card.addEventListener("click", () => { S.opt = i; renderRight(); });
     if (i === S.opt) showOption(o, best);
   });
-  h("p", "small-print", "Options use every live train's own predicted times at your stops (or today's schedule where a feed is down), the scheduled transfer walk, and the reliability history of each line.", res);
+  h("p", "small-print", "Options rank by risk-adjusted arrival E[A] + 0.30·(Q₉₀ − E[A]) with bimodal transfer catch probabilities, 80% arrival windows, hold scenarios, and Arrive-By safety.", res);
 }
 function showOption(o, best) {
   const feats = [];

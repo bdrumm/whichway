@@ -23,19 +23,33 @@ struct TransferHeadroom: Equatable {
     /// The train after the connection, if it is missed.
     var nextRoute: String?
     var nextTs: Double?
+    /// True when `changeText` reflects a learned per-station margin from `PersonalModel`.
+    var learned = false
+    /// Bimodal catch probability when transfer risk uncertainty is present.
+    var catchProb: Double? = nil
 
     /// The change ahead on `option` for `itinerary` (the ride in hand, else the planner's next); nil for a direct
     /// route, or once the rider is past the change (`rideLeg` > 0).
-    static func of(option: PathOption, itinerary: Itinerary?, rideLeg: Int) -> TransferHeadroom? {
+    static func of(option: PathOption, itinerary: Itinerary?, rideLeg: Int, personal: PersonalModel? = nil) -> TransferHeadroom? {
         guard option.legs.count > 1, rideLeg == 0, let tr = option.transfer else { return nil }
-        var h = TransferHeadroom(station: tr.station, offTs: itinerary?.legs.first?.arriveTs, changeText: tr.kindText)
+        var effective = tr
+        if effective.learnedSec == nil, let pm = personal,
+           let sec = pm.learnedTransferSec(station: tr.station, stops: tr.stopsKey, acrossPlatform: tr.acrossPlatform) {
+            effective.learnedSec = sec
+        }
+        var h = TransferHeadroom(station: effective.station, offTs: itinerary?.legs.first?.arriveTs,
+                                 changeText: effective.kindText, learned: effective.learnedSec != nil)
         guard let it = itinerary, it.legs.count > 1, let m = it.connectionMarginSec else { return h }
         let b = it.legs[1]
         h.route = b.train.route
         h.boardTs = b.boardTs
         h.marginSec = m
         h.standing = it.catchesStanding
-        h.tight = m < tr.tightSec
+        h.tight = m < effective.tightSec
+        if let risk = it.transferRisk, risk.station != nil, risk.catchProb < 0.95 {
+            h.catchProb = risk.catchProb
+            if risk.catchProb < 0.70 { h.tight = true }
+        }
         if let n = it.nextIfMissedSec {
             h.nextTs = b.boardTs + n
             h.nextRoute = it.nextIfMissedRoute ?? b.train.route
@@ -50,7 +64,7 @@ struct TransferHeadroom: Equatable {
         return "\(Fmt.mmss(m)) to make the \(r) at \(station)"
     }
 
-    /// The times under it: "off 9:42 · 1:30 walk · A 9:45 · next A 9:51, +6:00".
+    /// The times under it: "off 9:42 · your usual 0:18 across · A 9:45 · 85% catch · next A 9:51, +6:00".
     var detail: String {
         var bits: [String] = []
         if let o = offTs { bits.append("off \(Fmt.hhmm(o))") }
@@ -59,6 +73,9 @@ struct TransferHeadroom: Equatable {
             bits.append("\(r) \(Fmt.hhmm(b))")
         } else {
             bits.append("connection not in the feeds yet")
+        }
+        if let cp = catchProb {
+            bits.append("\(max(1, min(99, Int((cp * 100).rounded()))))% catch")
         }
         if let n = nextTs, let nr = nextRoute, let b = boardTs { bits.append("next \(nr) \(Fmt.hhmm(n)), +\(Fmt.mmss(n - b))") }
         return bits.joined(separator: " · ")

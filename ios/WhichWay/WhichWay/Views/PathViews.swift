@@ -590,24 +590,15 @@ func nextItineraryAfter(ride: Itinerary?, onTrain: Bool, option: PathOption?, da
     return pathTrips(boards: data.predictedBoards, schedule: sched, option: p, now: data.now, maxN: 3).first { $0.boardTs > it.boardTs + 30 }
 }
 
-/// The walk to the station in the rider's own pace and time to the platform where learned, else 80 m a minute;
-/// whether it fits in the countdown, and how far it gets them if not.
+/// Proactive walk guidance in the rider's own pace and time to the platform where learned, else 80 m a minute:
+/// "Leave by HH:MM (in N min) · M min walk", highlighted amber when slack < 2 min. Thin caller over Core `walkAdvice`.
 @MainActor
 func walkLineText(_ w: NearbyStation, originId: String, placeName: String?, placeUsualSec: Double?, boardTs: Double?, now: Double) -> (text: String, tight: Bool) {
     let pm = PersonalModelStore.shared.model
     let access = pm.accessSec(station: originId) ?? 0
-    let walkSec = placeUsualSec ?? (w.meters / pm.walkSpeedMPerMin * 60 + access)
-    let mins = max(1, Int((walkSec / 60).rounded()))
-    let left = boardTs.map { max(0, $0 - now) }
-    let tight = left.map { walkSec > $0 } ?? false
-    let reach = pm.walkSpeedMPerMin * max(0, (left ?? 0) - access) / 60
-    var text = placeName.map { "\($0): " } ?? ""
-    // distances are the rider's own: how far they are from the station, and, when the train comes first, how far
-    // short of it they would still be then (it said "0.2 mi - 4 min · 300 ft", the 300 ft being the reach, unlabelled)
-    text += placeUsualSec != nil ? "usually \(mins) min" : "\(Fmt.miles(w.meters)) away · \(mins) min walk"
-    if placeUsualSec == nil, access >= 30 { text += " · \(Int((access / 60).rounded())) min to platform" }
-    if tight { text += " · you'd be \(Fmt.miles(max(0, w.meters - reach))) short" }
-    return (text, tight)
+    let a = walkAdvice(meters: w.meters, walkSpeedMPerMin: pm.walkSpeedMPerMin, accessSec: access,
+                       placeName: placeName, placeUsualSec: placeUsualSec, boardTs: boardTs, now: now)
+    return (a.text, a.tight)
 }
 
 /// On the train: how many stops are left before the rider gets off at `offAt`, from the feed's progress.

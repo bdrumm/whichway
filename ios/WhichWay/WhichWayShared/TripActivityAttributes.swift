@@ -34,9 +34,12 @@ struct TripActivityAttributes: ActivityAttributes {
         /// ride before boarding, the train's progress on it once on board, 0 as it pulls in. Nil with no change ahead,
         /// where the activity shows the estimated arrival instead.
         var stopsToChange: Int? = nil
-        /// On the train: a change short of the route's own that can be made where the train is ("A/C at Jay St-MetroTech"),
-        /// offered as one tap (`ChangedTrainIntent`); the sensors cannot tell two steps across the platform from staying on.
+        /// On the train: a change short of or at the route's own transfer that can be made where the train is
+        /// ("A/C at Jay St-MetroTech"), offered as one tap (`ChangedTrainIntent`); the sensors cannot tell two steps
+        /// across the platform (or zero steps onto a standing train) from staying on.
         var changeHere: String? = nil
+        /// True when `changeHere` is the route's planned transfer ("On the <NextLine> at <Station>"); nil/false for an earlier change.
+        var changeHereIsPlanned: Bool? = nil
         /// Moments marked from the activity for a note, still without words (`MarkMomentIntent`): the button says so,
         /// so the rider sees the tap was taken.
         var notesMarked: Int? = nil

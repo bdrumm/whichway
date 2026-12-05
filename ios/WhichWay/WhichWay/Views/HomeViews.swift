@@ -50,7 +50,7 @@ struct HomeCard: View {
                     .lineLimit(1).padding(.top, 6)
             }
             // with the lanes, the change ahead said outright: the time to make the connection and the train after it
-            if lanes != nil, let h = TransferHeadroom.of(option: option, itinerary: itinerary, rideLeg: rideLeg) {
+            if lanes != nil, let h = TransferHeadroom.of(option: option, itinerary: itinerary, rideLeg: rideLeg, personal: PersonalModelStore.shared.model) {
                 headroom(h).padding(.top, 12)
             }
             // the lanes draw the route to the clock themselves

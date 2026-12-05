@@ -15,6 +15,8 @@ struct RankedRoute: Equatable {
     var expectedSec: Double
     /// The share of the rider's trips like this one that took it; nil until the habits know enough.
     var affinity: Double?
+    /// Structured bimodal transfer/arrival risk summary when known; nil falls back to `arriveTs`.
+    var risk: TransferRiskSummary? = nil
 }
 
 enum RouteRank {
@@ -23,6 +25,30 @@ enum RouteRank {
     /// A way that gets in at least this much sooner than the usual one goes ahead of it: a real difference, not noise
     /// in the feeds' predictions (a train or two minutes either way) that the rider would rather not chase.
     static let significantSec = 240.0
+    /// Weight on upper-tail arrival spread `(Q_0.9(A) - E[A])` in risk-adjusted ranking `J(path)`.
+    static let riskLambda = 0.30
+
+    /// Risk-adjusted arrival timestamp `J(path) = E[A] + lambda * (Q_0.9(A) - E[A])`.
+    /// Falls back cleanly to `arriveTs` when no `TransferRiskSummary` is attached.
+    static func riskAdjustedTs(_ r: RankedRoute, lambda: Double = riskLambda) -> Double? {
+        guard let base = r.arriveTs else { return nil }
+        guard let risk = r.risk else { return base }
+        let tail = max(0.0, risk.p90ArriveTs - risk.expectedArriveTs)
+        return risk.expectedArriveTs + lambda * tail
+    }
+
+    /// Probability `P(A <= deadlineTs)` of making `deadlineTs` on route `r`; nil when no live train is in the feeds.
+    static func arriveByProb(_ r: RankedRoute, deadlineTs: Double) -> Double? {
+        guard let base = r.arriveTs else { return nil }
+        if let risk = r.risk { return risk.arriveByProb(deadlineTs) }
+        return base <= deadlineTs ? 1.0 : 0.0
+    }
+
+    /// Concise badge text for Arrive-By mode, e.g. `"Arrive by 09:00 · 90% safe"`.
+    static func arriveByBadge(prob: Double, deadlineTs: Double) -> String {
+        let pct = max(0, min(100, Int((prob * 100.0).rounded())))
+        return "Arrive by \(Fmt.hhmm(deadlineTs)) · \(pct)% safe"
+    }
 
     /// The rider's usual way among `routes`: the one with the largest share of their trips like this one, when that
     /// share is at least `typicalMinShare` and no other way ties it; nil when the habits do not single one out.
@@ -33,13 +59,32 @@ enum RouteRank {
         return top.id
     }
 
-    /// `routes` best first: by arrival (a route with a train in the feeds ahead of one without), each counting the
-    /// habit nudge sooner, then the usual way moved up ahead of every route that does not beat it by `significantSec`.
-    static func order(_ routes: [RankedRoute]) -> [RankedRoute] {
+    /// `routes` best first:
+    /// - Default (`arriveByTs == nil`): by risk-adjusted arrival `J(path) = E[A] + 0.30 * (Q_0.9(A) - E[A])` (a route
+    ///   with a train in the feeds ahead of one without), each counting the habit nudge sooner, then the usual way
+    ///   moved up ahead of every route that does not beat it by `significantSec`.
+    /// - Arrive-by mode (`arriveByTs != nil`): maximizes `P(A <= T*)` among routes with live trains, breaking near ties
+    ///   (within 1% probability) by lower risk-adjusted arrival `J(path)`.
+    static func order(_ routes: [RankedRoute], arriveByTs: Double? = nil, lambda: Double = riskLambda) -> [RankedRoute] {
         func nudge(_ r: RankedRoute) -> Double { RouteHabits.rankNudgeSec(r.affinity) }
+        if let deadline = arriveByTs {
+            return routes.sorted { a, b in
+                let na = nudge(a), nb = nudge(b)
+                switch (riskAdjustedTs(a, lambda: lambda), riskAdjustedTs(b, lambda: lambda)) {
+                case let (x?, y?):
+                    let pa = arriveByProb(a, deadlineTs: deadline) ?? 0.0
+                    let pb = arriveByProb(b, deadlineTs: deadline) ?? 0.0
+                    if abs(pa - pb) > 0.01 { return pa > pb }
+                    return x - na != y - nb ? x - na < y - nb : (a.expectedSec != b.expectedSec ? a.expectedSec < b.expectedSec : a.id < b.id)
+                case (.some, .none): return true
+                case (.none, .some): return false
+                case (.none, .none): return a.expectedSec - na != b.expectedSec - nb ? a.expectedSec - na < b.expectedSec - nb : a.id < b.id
+                }
+            }
+        }
         var list = routes.sorted { a, b in
             let na = nudge(a), nb = nudge(b)
-            switch (a.arriveTs, b.arriveTs) {
+            switch (riskAdjustedTs(a, lambda: lambda), riskAdjustedTs(b, lambda: lambda)) {
             case let (x?, y?): return x - na != y - nb ? x - na < y - nb : (a.expectedSec != b.expectedSec ? a.expectedSec < b.expectedSec : a.id < b.id)
             case (.some, .none): return true
             case (.none, .some): return false
@@ -48,15 +93,16 @@ enum RouteRank {
         }
         guard let t = typical(routes), let i = list.firstIndex(where: { $0.id == t }) else { return list }
         let usual = list.remove(at: i)
-        let at = list.firstIndex { !beats($0, usual) } ?? list.count
+        let at = list.firstIndex { !beats($0, usual, lambda: lambda) } ?? list.count
         list.insert(usual, at: min(at, i))
         return list
     }
 
-    /// Whether `a` stays ahead of the usual way `usual`: it gets in `significantSec` sooner, or it has a train in the
-    /// feeds and the usual way has none (a way nobody can board yet never outranks one with a train on its way).
-    static func beats(_ a: RankedRoute, _ usual: RankedRoute) -> Bool {
-        switch (a.arriveTs, usual.arriveTs) {
+    /// Whether `a` stays ahead of the usual way `usual`: its risk-adjusted arrival gets in `significantSec` sooner,
+    /// or it has a train in the feeds and the usual way has none (a way nobody can board yet never outranks one with a
+    /// train on its way).
+    static func beats(_ a: RankedRoute, _ usual: RankedRoute, lambda: Double = riskLambda) -> Bool {
+        switch (riskAdjustedTs(a, lambda: lambda), riskAdjustedTs(usual, lambda: lambda)) {
         case let (x?, y?): return y - x >= significantSec
         case (.some, .none): return true
         case (.none, .some): return false
