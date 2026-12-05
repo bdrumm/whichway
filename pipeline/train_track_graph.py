@@ -361,7 +361,32 @@ def main(argv=None) -> int:
 
     coll_rows = None
     if args.fusion and args.collector_features_dir and Path(args.collector_features_dir).exists():
-        coll_rows = load_feature_partitions(args.collector_features_dir, start=first, end=last)
+        import pyarrow.parquet as pq
+        want_c = set(KEY_COLUMNS) | set(TRACK_GRAPH_INPUT_FEATURES) | set(PROFILE_FEATURES) | {
+            "hour", "daytype", "delta_sec", "sched_d", "t_d", "feed_excess", "route_code",
+        }
+        c_frames = []
+        for p in sorted(Path(args.collector_features_dir).glob("day=*/rows.parquet")):
+            try:
+                d_c = date.fromisoformat(p.parent.name[4:])
+            except ValueError:
+                continue
+            if d_c < first or d_c > last:
+                continue
+            avail = set(pq.read_schema(p).names)
+            cols = [c for c in sorted(want_c) if c in avail]
+            df_c = pd.read_parquet(p, columns=cols)
+            if "feed_excess" in df_c.columns:
+                df_c = df_c[df_c["feed_excess"].notna()]
+            if len(df_c):
+                c_frames.append(df_c)
+        if c_frames:
+            coll_rows = pd.concat(c_frames, ignore_index=True)
+            del c_frames
+            if len(coll_rows) > 3_000_000 and "trip_key" in coll_rows.columns:
+                coll_rows = _sample_whole_trips(coll_rows, 3_000_000)
+            gc.collect()
+            log.info("loaded %d collector rows with feed_excess for Stage 2 fusion", len(coll_rows))
 
     cfg = TrackGraphConfig(
         max_k=int(args.max_k),
