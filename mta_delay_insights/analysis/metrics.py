@@ -136,16 +136,33 @@ def hourly_profile(flagged: pd.DataFrame, sched_counts: pd.DataFrame | None = No
     return prof[PROFILE_COLUMNS].sort_values(["service_date", "hour"]).reset_index(drop=True)
 
 
+def merge_intervals(intervals: list[tuple[float, float]] | None) -> list[tuple[float, float]]:
+    """Merge overlapping or touching ``(start, end)`` spans into sorted disjoint intervals."""
+    if not intervals:
+        return []
+    out: list[tuple[float, float]] = []
+    for a, b in sorted((float(a), float(b)) for a, b in intervals if b > a):
+        if out and a <= out[-1][1]:
+            out[-1] = (out[-1][0], max(out[-1][1], b))
+        else:
+            out.append((a, b))
+    return out
+
+
 def apply_coverage(prof: pd.DataFrame, intervals: list[tuple[float, float]] | None, min_fraction: float = 0.5) -> pd.DataFrame:
     """Scale scheduled counts by the share of each hour that was actually observed.
 
     Chunked collection (e.g. hourly jobs polling for 50 minutes) sees only part of
     each hour; without this, service_delivered under-counts and every partial hour
-    looks like missing trains. Buckets covered less than ``min_fraction`` get NaN.
+    looks like missing trains. Overlapping intervals (e.g. multiple feeds polled in
+    parallel) are merged first so one partial window is never double-counted.
+    Buckets covered less than ``min_fraction`` get NaN.
     """
     if prof.empty or not intervals:
         return prof
-    iv = sorted((float(a), float(b)) for a, b in intervals if b > a)
+    iv = merge_intervals(intervals)
+    if not iv:
+        return prof
     frac = []
     for start in prof["bucket_start_ts"]:
         if start is None or not np.isfinite(start):

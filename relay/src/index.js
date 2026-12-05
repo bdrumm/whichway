@@ -25,8 +25,12 @@ export function tripPath(createdTs, id) {
   return `trips/${get("year")}/${get("month")}/${get("day")}/${Math.trunc(createdTs)}-${id}.json`;
 }
 
-export function tracePath(startTs) {
-  return `traces/trace-${Math.trunc(startTs)}.json`;
+export async function tracePath(startTs, discriminator = "") {
+  const base = `traces/trace-${Math.trunc(startTs)}`;
+  if (!discriminator) return `${base}.json`;
+  const digest = await sha256(String(discriminator));
+  const tag = Array.from(digest.subarray(0, 6), (b) => b.toString(16).padStart(2, "0")).join("");
+  return `${base}-${tag}.json`;
 }
 
 const ID_RE = /^[A-Za-z0-9-]{8,64}$/;
@@ -121,9 +125,12 @@ export async function handleRequest(request, env, deps = {}) {
   const url = new URL(request.url);
   if (request.method === "GET" && url.pathname === "/v1/health") {
     const out = { ok: true, repo: env.GITHUB_REPO, configured: Boolean(env.GITHUB_TOKEN && env.APP_KEY) };
-    // ?probe=1: can the token see the repository and write to it? (GitHub answers 404 for a private repository the
-    // token was not made for, so the status code alone says what is wrong; nothing secret is returned)
-    if (url.searchParams.get("probe") === "1" && env.GITHUB_TOKEN) {
+    // ?probe=1 queries GitHub with GITHUB_TOKEN and exposes repo/permission status, so require the shared key and rate-limit.
+    if (url.searchParams.get("probe") === "1") {
+      if (!env.GITHUB_TOKEN || !env.APP_KEY) return jsonResponse(503, { ok: false, error: "relay not configured" });
+      if (!(await keyMatches(request.headers.get("x-whichway-key"), env.APP_KEY))) return jsonResponse(401, { ok: false, error: "key" });
+      const ip = request.headers.get("cf-connecting-ip") || "unknown";
+      if (await limited(env.RATE_IP, `probe:${ip}`)) return jsonResponse(429, { ok: false, error: "too many" });
       try {
         const r = await fetchImpl(`${GITHUB_API}/repos/${env.GITHUB_REPO}`, { headers: { authorization: `Bearer ${env.GITHUB_TOKEN}`, accept: "application/vnd.github+json", "user-agent": "whichway-trips-relay" } });
         out.repoStatus = r.status;
@@ -165,7 +172,8 @@ export async function handleRequest(request, env, deps = {}) {
   const maxAgeDays = Number(env.MAX_AGE_DAYS || 120);
   const problem = kind === "trip" ? validateTrip(doc, nowSec, maxAgeDays) : validateTrace(doc, nowSec, maxAgeDays);
   if (problem) return jsonResponse(400, { ok: false, error: problem });
-  const path = kind === "trip" ? tripPath(doc.createdTs, doc.id) : tracePath(doc.startTs);
+  const traceKey = typeof doc.id === "string" && doc.id ? doc.id : install;
+  const path = kind === "trip" ? tripPath(doc.createdTs, doc.id) : await tracePath(doc.startTs, traceKey);
   const message = kind === "trip" ? `trip: ${String(doc.routeLabel).slice(0, 80)}` : "motion trace";
   try {
     const r = await writeFile(env, path, bytes, message, fetchImpl);

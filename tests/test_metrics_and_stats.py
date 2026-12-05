@@ -84,3 +84,25 @@ def test_apply_coverage_scales_scheduled_counts():
     out2 = mt.apply_coverage(prof, [(1001.0 * 3600, 1001.0 * 3600 + 1800)])
     assert abs(out2.loc[1, "service_delivered"] - 0.3) < 1e-9
     assert mt.apply_coverage(prof, []).equals(prof)
+
+
+def test_apply_coverage_merges_overlapping_feed_intervals():
+    h0 = 1000.0 * 3600
+    prof = pd.DataFrame({
+        "service_date": ["2026-09-09", "2026-09-09"],
+        "hour": [8, 9],
+        "n_actual": [3, 10],
+        "n_sched": [20, 20],
+        "service_delivered": [0.15, 0.5],
+        "bucket_start_ts": [h0, h0 + 3600.0],
+    })
+    # 8 overlapping feeds each polling the same 10-minute window in hour 8 must NOT inflate coverage to 100%
+    eight_feeds = [(h0 + i, h0 + 600.0) for i in range(8)]
+    # hour 9 has two partially overlapping intervals covering [0, 1200] U [600, 1800] = 1800 s (50%)
+    partial = [(h0 + 3600.0, h0 + 3600.0 + 1200.0), (h0 + 3600.0 + 600.0, h0 + 3600.0 + 1800.0)]
+    out = mt.apply_coverage(prof, eight_feeds + partial)
+    assert abs(out.loc[0, "coverage_fraction"] - (600.0 / 3600.0)) < 1e-9
+    assert np.isnan(out.loc[0, "service_delivered"]), "10-min partial hour drops below min_fraction even with 8 feeds"
+    assert abs(out.loc[1, "coverage_fraction"] - 0.5) < 1e-9
+    assert abs(out.loc[1, "service_delivered"] - 1.0) < 1e-9
+    assert mt.merge_intervals([(10, 20), (15, 25), (25, 30), (40, 35), (50, 60)]) == [(10.0, 30.0), (50.0, 60.0)]

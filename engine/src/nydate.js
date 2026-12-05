@@ -47,9 +47,10 @@ export const localHour = ts => Number(parts(ts).hour) % 24;
 
 /** New York local ISO time with the UTC offset, as Python's datetime.now(NY_TZ).isoformat() (milliseconds). */
 export function isoLocal(ts) {
-  const p = parts(ts);
-  const whole = Math.floor(ts);
-  const ms = Math.round((ts - whole) * 1000);
+  let whole = Math.floor(ts);
+  let ms = Math.round((ts - whole) * 1000);
+  if (ms >= 1000) { whole += 1; ms = 0; }
+  const p = parts(whole);
   const hour = Number(p.hour) % 24;
   const wall = Date.UTC(Number(p.year), Number(p.month) - 1, Number(p.day), hour, Number(p.minute), Number(p.second)) / 1000;
   const off = Math.round((wall - whole) / 60);

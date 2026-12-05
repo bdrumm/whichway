@@ -24,6 +24,16 @@ struct TrainFocus: Equatable {
     var legs: [FocusLeg] = []
 }
 
+/// Optional engine endpoint URLs published inside client_schedule.json (when backed by the Cloudflare engine).
+private struct ScheduleEndpoints: Decodable {
+    var apiBase: String?
+    var assessedAlertsUrl: String?
+    enum CodingKeys: String, CodingKey {
+        case apiBase = "api_base"
+        case assessedAlertsUrl = "assessed_alerts_url"
+    }
+}
+
 /// Loads the published data (client schedule, timetable extract, hold log, segment run times, per-line deviation
 /// grids) from the site and polls the MTA GTFS-Realtime feeds the visible screens need, every `pollSec` seconds.
 @MainActor
@@ -121,6 +131,9 @@ final class DataService {
     private(set) var latenessHistory: [String: [LatenessSample]] = [:]
     /// The server's reading of each live delay alert (alerts.json), by the MTA's alert id.
     private(set) var publishedAssessments: [String: PublishedAssessment] = [:]
+    /// Engine API origin and assessed alerts URL declared explicitly in client_schedule.json (when present).
+    private(set) var engineApiBase: URL?
+    private(set) var assessedAlertsURL: URL?
     private(set) var lastUpdate: Date?
     private(set) var lastError: String?
     private(set) var loading = false
@@ -147,7 +160,12 @@ final class DataService {
     @ObservationIgnored private var deviationRequested: Set<String> = []
     @ObservationIgnored private var pollCount = 0
     @ObservationIgnored private var staleRuns = 0
+    @ObservationIgnored private var lastStaticLoad: Date? = nil
+    @ObservationIgnored private var lastStaticAttempt: Date? = nil
+    @ObservationIgnored private var staticLoading = false
     static let feedPeriodSec = 30.0
+    static let staticRefreshIntervalSec: Double = 6 * 3600
+    static let staticRetryMinIntervalSec: Double = 5 * 60
 
     init() {
         let base = UserDefaults.standard.string(forKey: "baseURL") ?? DataService.defaultBase
@@ -171,14 +189,52 @@ final class DataService {
     /// Wall clock, shifted to the schedule's demo clock when it has one.
     var now: Double { Date().timeIntervalSince1970 + (demoOffset ?? 0) }
 
-    /// The server behind the data (its /api/...): the data URL without its trailing data/. The published site
-    /// on GitHub Pages is static and has no API, so this is nil there.
+    /// Hosts that serve static data or read-only engine APIs and never accept local `/api/telemetry` POSTs.
+    static func isStaticDataHost(_ host: String) -> Bool {
+        let h = host.lowercased()
+        return h == "github.io" || h.hasSuffix(".github.io")
+            || h == "githubusercontent.com" || h.hasSuffix(".githubusercontent.com")
+            || h == "data.trywhichway.com" || h == "trywhichway.com"
+            || h == "api.trywhichway.com" || h.hasSuffix(".workers.dev")
+    }
+
+    /// The New York service date (rolls over at 03:00 America/New_York, matching the timetable export).
+    static func serviceDateString(at epochSec: Double) -> String {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(identifier: "America/New_York") ?? TimeZone(secondsFromGMT: -5 * 3600)!
+        let c = cal.dateComponents([.year, .month, .day], from: Date(timeIntervalSince1970: epochSec - 3 * 3600))
+        return String(format: "%04d-%02d-%02d", c.year ?? 0, c.month ?? 0, c.day ?? 0)
+    }
+
+    /// The local server behind the data (its /api/telemetry), when baseURL points at `mta-insights serve`.
+    /// Static domains (GitHub Pages, raw.githubusercontent.com, data.trywhichway.com) and engine-backed static
+    /// sites (which publish `api_base` in client_schedule.json) do not accept telemetry POSTs, so this is nil there.
     var apiBase: URL? {
         var base = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         if !base.hasSuffix("/") { base += "/" }
-        guard let u = URL(string: base), let host = u.host, !host.hasSuffix("github.io"), !host.hasSuffix("githubusercontent.com") else { return nil }
+        guard let u = URL(string: base), let host = u.host?.lowercased() else { return nil }
+        if DataService.isStaticDataHost(host) { return nil }
+        let isLocal = u.scheme?.lowercased() == "http" || host == "localhost" || host == "127.0.0.1" || host == "::1" || host.hasSuffix(".local")
+        if !isLocal && engineApiBase != nil { return nil }
         if base.hasSuffix("/data/") { base.removeLast("data/".count) }
         return URL(string: base)
+    }
+
+    private func applyScheduleEndpoints(from data: Data) {
+        let ep = try? JSONDecoder().decode(ScheduleEndpoints.self, from: data)
+        let api = ep?.apiBase.flatMap { s -> URL? in
+            let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return nil }
+            return URL(string: trimmed.hasSuffix("/") ? trimmed : trimmed + "/")
+        }
+        engineApiBase = api
+        if let raw = ep?.assessedAlertsUrl?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty, let u = URL(string: raw) {
+            assessedAlertsURL = u
+        } else if let api = api {
+            assessedAlertsURL = api.appendingPathComponent("data/alerts.json")
+        } else {
+            assessedAlertsURL = nil
+        }
     }
 
     func url(_ path: String) -> URL? {
@@ -188,11 +244,8 @@ final class DataService {
         return URL(string: base + path)
     }
 
-    /// A file from the data source, in the order of trust: the source itself; the other places the published data
-    /// lives (the gh-pages branch behind the site, the site's old address) when the source fails in any way; the
-    /// copy on disk from the last successful fetch; and, for the tables, the copy built into the app. The last two
-    /// mark the app offline.
-    private func fetch(_ path: String) async throws -> Data {
+    /// Raw bytes from the network (trying fallback published bases when applicable) without touching DiskCache.
+    private func fetchNetwork(_ path: String) async throws -> (data: Data, movedBase: String?) {
         guard let u = url(path) else { throw URLError(.badURL) }
         var req = URLRequest(url: u)
         req.cachePolicy = .reloadIgnoringLocalCacheData
@@ -200,19 +253,14 @@ final class DataService {
         do {
             let (data, resp) = try await URLSession.shared.data(for: req)
             if let http = resp as? HTTPURLResponse, http.statusCode >= 400 {
-                if let moved = await fetchMoved(path) { return moved }
+                if let moved = await fetchMovedNetwork(path) { return moved }
                 throw URLError(.badServerResponse)
             }
-            cache.write(path, data)
-            offline = false
-            return data
+            return (data, nil)
         } catch {
             // the site unreachable: the branch behind it may still answer (a service problem, not the signal)
-            if (error as? URLError)?.code != .badServerResponse, let moved = await fetchMoved(path) { return moved }
-            // no signal, or no server: the copy from the last successful fetch, else the one built into the app
-            guard let data = cache.read(path) ?? DataService.seed(path) else { throw error }
-            offline = true
-            return data
+            if (error as? URLError)?.code != .badServerResponse, let moved = await fetchMovedNetwork(path) { return moved }
+            throw error
         }
     }
 
@@ -224,8 +272,8 @@ final class DataService {
         return try? Data(contentsOf: u)
     }
 
-    /// The source failed: try where else the published data lives, and stay there for the session.
-    private func fetchMoved(_ path: String) async -> Data? {
+    /// The source failed: try where else the published data lives without writing unvalidated bytes to DiskCache.
+    private func fetchMovedNetwork(_ path: String) async -> (data: Data, movedBase: String?)? {
         var base = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         if !base.hasSuffix("/") { base += "/" }
         guard DataService.publishedBases.contains(base), !path.hasPrefix("http") else { return nil }
@@ -234,18 +282,38 @@ final class DataService {
             var req = URLRequest(url: u)
             req.cachePolicy = .reloadIgnoringLocalCacheData
             req.timeoutInterval = 25
-            guard let (data, resp) = try? await URLSession.shared.data(for: req), let http = resp as? HTTPURLResponse, http.statusCode < 400 else { continue }
-            baseURL = other
-            cache.write(path, data)
-            offline = false
-            return data
+            guard let (data, resp) = try? await URLSession.shared.data(for: req),
+                  let http = resp as? HTTPURLResponse, http.statusCode < 400 else { continue }
+            return (data, other)
         }
         return nil
     }
 
+    /// Fetches and decodes JSON **before** persisting raw bytes to DiskCache, so captive-portal HTML or truncated
+    /// responses never overwrite valid cached tables; falls back to DiskCache or bundled Seed on failure.
+    private func fetchDecoded<T: Decodable>(_ type: T.Type, _ path: String) async throws -> (value: T, data: Data, fromNetwork: Bool) {
+        do {
+            let res = try await fetchNetwork(path)
+            let decoded = try JSONDecoder().decode(T.self, from: res.data)
+            if let moved = res.movedBase { baseURL = moved }
+            cache.write(path, res.data)
+            offline = false
+            return (decoded, res.data, true)
+        } catch {
+            if let cached = cache.read(path), let decoded = try? JSONDecoder().decode(T.self, from: cached) {
+                offline = true
+                return (decoded, cached, false)
+            }
+            if let seeded = DataService.seed(path), let decoded = try? JSONDecoder().decode(T.self, from: seeded) {
+                offline = true
+                return (decoded, seeded, false)
+            }
+            throw error
+        }
+    }
+
     private func fetchJSON<T: Decodable>(_ type: T.Type, _ path: String) async throws -> T {
-        let data = try await fetch(path)
-        return try JSONDecoder().decode(T.self, from: data)
+        try await fetchDecoded(type, path).value
     }
 
     // MARK: - static data
@@ -259,41 +327,64 @@ final class DataService {
             guard let d = cache.read(path) ?? DataService.seed(path) else { return nil }
             return try? JSONDecoder().decode(T.self, from: d)
         }
-        guard schedule == nil, let sched = local(ClientSchedule.self, "client_schedule.json") else { return }
+        guard schedule == nil,
+              let schedData = cache.read("client_schedule.json") ?? DataService.seed("client_schedule.json"),
+              let sched = try? JSONDecoder().decode(ClientSchedule.self, from: schedData) else { return }
         schedule = sched
         index = StationIndex(schedule: sched)
         demoOffset = sched.demoNow.map { $0 - Date().timeIntervalSince1970 }
-        lineSched = local(ClientLines.self, "client_lines.json")?.lines ?? [:]
-        holds = local(HoldsSummary.self, "holds.json")
-        segments = local(SegmentsSummary.self, "segments.json")
-        model = local(ClientModel.self, "client_model.json")
-        delayModel = local(DelayModel.self, "delay_model.json")
+        applyScheduleEndpoints(from: schedData)
+        if let lines = local(ClientLines.self, "client_lines.json")?.lines { lineSched = lines }
+        if let h = local(HoldsSummary.self, "holds.json") { holds = h }
+        if let s = local(SegmentsSummary.self, "segments.json") { segments = s }
+        if let m = local(ClientModel.self, "client_model.json") { model = m }
+        if let dm = local(DelayModel.self, "delay_model.json") { delayModel = dm }
         if geometry == nil { geometry = local(ClientGeometry.self, "client_geometry.json") }
         staticVersion += 1
     }
 
+    /// True when static tables should be refreshed: across a 3 AM NY service-date rollover or after 6 hours.
+    private var needsStaticRefresh: Bool {
+        guard !isDemo, !staticLoading else { return false }
+        guard let sched = schedule else { return true }
+        let nowDate = Date()
+        let rolledOver = sched.serviceDate.map { !$0.isEmpty && $0 != DataService.serviceDateString(at: now) } ?? false
+        let staleByAge = lastStaticLoad.map { nowDate.timeIntervalSince($0) >= DataService.staticRefreshIntervalSec } ?? true
+        guard rolledOver || staleByAge else { return false }
+        if let attempt = lastStaticAttempt, nowDate.timeIntervalSince(attempt) < DataService.staticRetryMinIntervalSec {
+            return false
+        }
+        return true
+    }
+
     func loadStatic() async {
+        guard !staticLoading else { return }
+        staticLoading = true
+        lastStaticAttempt = Date()
         loading = true
-        defer { loading = false }
+        defer { loading = false; staticLoading = false }
         do {
-            let sched = try await fetchJSON(ClientSchedule.self, "client_schedule.json")
-            schedule = sched
-            index = StationIndex(schedule: sched)
-            demoOffset = sched.demoNow.map { $0 - Date().timeIntervalSince1970 }
+            let res = try await fetchDecoded(ClientSchedule.self, "client_schedule.json")
+            schedule = res.value
+            index = StationIndex(schedule: res.value)
+            demoOffset = res.value.demoNow.map { $0 - Date().timeIntervalSince1970 }
+            applyScheduleEndpoints(from: res.data)
+            if res.fromNetwork { lastStaticLoad = Date() }
             lastError = nil
         } catch {
             lastError = "Could not load the schedule from \(baseURL): \(error.localizedDescription)"
             return
         }
-        lineSched = (try? await fetchJSON(ClientLines.self, "client_lines.json"))?.lines ?? [:]
-        holds = try? await fetchJSON(HoldsSummary.self, "holds.json")
-        segments = try? await fetchJSON(SegmentsSummary.self, "segments.json")
-        model = try? await fetchJSON(ClientModel.self, "client_model.json")
-        delayModel = try? await fetchJSON(DelayModel.self, "delay_model.json")
-        deviations = [:]
+        // Keep existing valid cached tables if any secondary fetch/decode fails transiently.
+        if let cl = try? await fetchJSON(ClientLines.self, "client_lines.json") { lineSched = cl.lines }
+        if let h = try? await fetchJSON(HoldsSummary.self, "holds.json") { holds = h }
+        if let s = try? await fetchJSON(SegmentsSummary.self, "segments.json") { segments = s }
+        if let m = try? await fetchJSON(ClientModel.self, "client_model.json") { model = m }
+        if let dm = try? await fetchJSON(DelayModel.self, "delay_model.json") { delayModel = dm }
         deviationRequested = []
         for k in wanted { requestDeviation(k) }
         staticVersion += 1
+        rebuildBoards()
     }
 
     func requestGeometry() {
@@ -353,7 +444,7 @@ final class DataService {
             self.loadStaticFromDisk()
             if self.schedule != nil { Task { await self.loadStatic() } }
             while !Task.isCancelled {
-                if self.schedule == nil { await self.loadStatic() }
+                if self.schedule == nil || self.needsStaticRefresh { await self.loadStatic() }
                 if self.schedule != nil { await self.poll() }
                 let secs = self.schedule == nil ? 15 : self.nextDelay()
                 self.nextPollSec = secs
@@ -362,8 +453,9 @@ final class DataService {
         }
     }
 
-    /// Coming back to the foreground: poll at once when the last poll is older than half a feed period.
+    /// Coming back to the foreground: refresh stale/rolled-over static tables, and poll at once when the last poll is older than half a feed period.
     func refreshIfStale() {
+        if needsStaticRefresh { Task { await loadStatic() } }
         guard schedule != nil else { return }
         if let t = lastUpdate, Date().timeIntervalSince(t) < DataService.feedPeriodSec / 2 { return }
         Task { await poll() }
@@ -398,6 +490,17 @@ final class DataService {
         lastError = nil
         VehicleHistory.shared.reset()
         schedule = nil
+        lineSched = [:]
+        holds = nil
+        segments = nil
+        deviations = [:]
+        deviationRequested = []
+        model = nil
+        delayModel = nil
+        engineApiBase = nil
+        assessedAlertsURL = nil
+        lastStaticLoad = nil
+        lastStaticAttempt = nil
         index = nil
         start()
     }
@@ -488,10 +591,17 @@ final class DataService {
         }
         pollCount += 1
         if pollCount % 4 == 1, let au = sched.alertsUrl, let u = url(au) {
-            if let r = try? await URLSession.shared.data(from: u) { alerts = Alerts.parse(r.0, now: now); cache.write("alerts", r.0) }
-            else if alerts.isEmpty, let d = cache.read("alerts") { alerts = Alerts.parse(d, now: now) }
+            if let (data, resp) = try? await URLSession.shared.data(from: u),
+               (resp as? HTTPURLResponse).map({ $0.statusCode < 400 }) ?? true,
+               (try? JSONSerialization.jsonObject(with: data)) != nil {
+                alerts = Alerts.parse(data, now: now)
+                cache.write("alerts", data)
+            } else if alerts.isEmpty, let d = cache.read("alerts") {
+                alerts = Alerts.parse(d, now: now)
+            }
             // the server's reading of the live delay alerts, from the store's whole trajectory since each was posted
-            if let f = try? await fetchJSON(PublishedAlerts.self, "alerts.json") {
+            let assessedPath = assessedAlertsURL?.absoluteString ?? "alerts.json"
+            if let f = try? await fetchJSON(PublishedAlerts.self, assessedPath) {
                 let iso = ISO8601DateFormatter()
                 iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
                 let plain = ISO8601DateFormatter()

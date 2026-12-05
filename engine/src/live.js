@@ -72,10 +72,12 @@ function nyParts(ts) {
 
 /** datetime.fromtimestamp(ts, NY_TZ).isoformat(): "2026-10-31T09:05:47.815226-04:00" (no fraction for a whole second). */
 export function isoNewYork(ts) {
-  const p = nyParts(ts);
+  let whole = Math.floor(ts);
+  let us = Math.round((ts - whole) * 1e6);
+  if (us >= 1e6) { whole += 1; us = 0; }
+  const p = nyParts(whole);
   const off = (p.timeZoneName || "GMT").replace("GMT", "") || "+00:00";
-  const frac = ts - Math.floor(ts);
-  const micro = frac ? "." + String(Math.round(frac * 1e6)).padStart(6, "0") : "";
+  const micro = us ? "." + String(us).padStart(6, "0") : "";
   return `${p.year}-${p.month}-${p.day}T${String(p.hour).padStart(2, "0")}:${p.minute}:${p.second}${micro}${off}`;
 }
 

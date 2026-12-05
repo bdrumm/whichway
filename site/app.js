@@ -31,6 +31,12 @@ async function loadUrl(url) {
   if (!cache.has(url)) cache.set(url, fetch(url, { cache: "no-cache" }).then(r => { if (!r.ok) throw new Error(`${url}: ${r.status}`); return r.json(); }));
   return cache.get(url);
 }
+async function loadFresh(url) {
+  await dataReady;
+  const r = await fetch(url, { cache: "no-store" });
+  if (!r.ok) throw new Error(`${url}: ${r.status}`);
+  return r.json();
+}
 const h = (tag, cls, text, parent) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; if (parent) parent.appendChild(e); return e; };
 const link = (href, text, parent, cls) => { const a = h("a", cls, text, parent); a.href = href; return a; };
 const ROUTE_COLORS = { "1": "#ee352e", "2": "#ee352e", "3": "#ee352e", "4": "#00933c", "5": "#00933c", "6": "#00933c", "7": "#b933ad",
@@ -47,23 +53,34 @@ const pctChange = v => v == null ? "–" : `${v > 0 ? "+" : ""}${(v * 100).toFix
 
 // ---------------------------------------------------------------- routing
 const routes = { "": home, lines: lines, alerts: alerts, data: dataPage, station: station, live: live, plan: plan, routes: routesPage, model: modelPage, disruptions: disruptionsPage, line: linePage, travel: travelPage };
+let renderToken = 0;
+const isStale = tok => tok !== renderToken;
+function stopLive() {
+  if (liveTimer) { clearInterval(liveTimer); liveTimer = null; }
+  if (clientLive) { clientLive.stop(); clientLive = null; }
+}
 async function render() {
+  const tok = ++renderToken;
+  stopLive();
   const [section = "", ...rest] = location.hash.replace(/^#\/?/, "").split("/");
   const arg = rest.length ? rest.join("/") : undefined;
   document.querySelectorAll("[data-nav]").forEach(a => a.classList.toggle("active", a.dataset.nav === (section || "home")));
   app.replaceChildren(); h("p", "muted", "Loading…", app);
   try {
     const idx = await load("index.json");
+    if (isStale(tok)) return;
     API = idx.api_base ? (String(idx.api_base).endsWith("/") ? idx.api_base : idx.api_base + "/") : null;
     document.getElementById("generated").textContent = `updated ${dateTime(idx.generated_at)}${idx.mode === "synthetic" ? " · synthetic preview" : ""}${dataSource !== "same-origin" ? ` · data: ${dataSource}` : ""}`;
     app.replaceChildren();
-    await (routes[section] || home)(idx, arg);
+    await (routes[section] || home)(idx, arg, tok);
+    if (isStale(tok)) return;
     window.scrollTo(0, 0);
   } catch (err) {
+    if (isStale(tok)) return;
     app.replaceChildren(); const e = h("div", "empty", null, app); h("div", null, "Could not load the site data.", e); h("div", "small muted", String(err.message || err), e);
   }
 }
-window.addEventListener("hashchange", () => { if (liveTimer) { clearInterval(liveTimer); liveTimer = null; } if (clientLive) { clientLive.stop(); clientLive = null; } render(); });
+window.addEventListener("hashchange", () => { stopLive(); render(); });
 document.getElementById("theme-toggle").addEventListener("click", () => {
   const root = document.documentElement, cur = root.dataset.theme || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
   root.dataset.theme = cur === "dark" ? "light" : "dark"; try { localStorage.setItem("theme", root.dataset.theme); } catch {} render();
@@ -72,7 +89,7 @@ try { const t = localStorage.getItem("theme"); if (t) document.documentElement.d
 render();
 
 // ---------------------------------------------------------------- home
-async function home(idx) {
+async function home(idx, _arg, tok) {
   h("h1", null, "Station arrival diagnosis", app);
   h("p", "secondary", "For each monitored platform: what changed versus the baseline, when it happens, where the delay originates, why, how many riders it costs, and how to avoid it.", app);
   const tiles = h("div", "tiles", null, app);
@@ -120,7 +137,8 @@ async function home(idx) {
     h("div", "tiny muted", `${fmt.num(t.arrival_count)} arrivals · ${t.coverage_windows?.span_hours ?? "?"} h of coverage`, card);
     link(`#/station/${t.id}`, "Open report →", card, "small").style.display = "inline-block";
   }
-  await platformPicker(idx);
+  await platformPicker(idx, tok);
+  if (isStale(tok)) return;
   if ((idx.routes || []).length) {
     h("h2", null, "Routes and transfers", app);
     const rg = h("div", "grid", null, app);
@@ -138,6 +156,7 @@ async function home(idx) {
   }
   try {
     const dg = await load("digest.json");
+    if (isStale(tok)) return;
     if (dg && (dg.items || []).length) {
       h("h2", null, "This week in one paragraph", app);
       const card = h("div", "card", null, app); const ul = h("ul", "findings", null, card);
@@ -150,11 +169,12 @@ async function home(idx) {
 function tile(parent, label, value, delta) { const t = h("div", "tile", null, parent); h("div", "label", label, t); h("div", "value", value, t); if (delta) h("div", "delta", delta, t); return t; }
 
 // "Every platform": the nightly catalog (stations.json) as a picker grouped by line plus a name search.
-async function platformPicker(idx) {
-  const cu = catalogUrl(idx);
+async function platformPicker(idx, tok) {
+  const cu = catalogUrl(idx, DATA);
   if (!cu) return;
   let cat;
   try { cat = await loadUrl(cu); } catch (e) { return; }
+  if (isStale(tok)) return;
   const all = cat.stations || [];
   if (!all.length) return;
   h("h2", null, "Every platform", app);
@@ -176,7 +196,7 @@ async function platformPicker(idx) {
 }
 
 // ---------------------------------------------------------------- station report
-async function station(idx, id) {
+async function station(idx, id, tok) {
   const res = resolveStation(idx, id, DATA);
   if (!res) { h("div", "empty", "Unknown station.", app); return; }
   let meta = res.meta, r = null;
@@ -185,17 +205,20 @@ async function station(idx, id) {
     // every other platform: the nightly job's report from the API, its name and routes from the catalog
     let cat = null;
     if (res.catalogUrl) { try { cat = await loadUrl(res.catalogUrl); } catch (e) { /* the catalog is optional */ } }
+    if (isStale(tok)) return;
     meta = catalogMeta(cat, id);
     try { r = await loadUrl(res.reportUrl); } catch (e) { r = null; }
+    if (isStale(tok)) return;
     if (!meta && !r) { h("div", "empty", `No report for platform ${id}.`, app); return; }
     if (!meta) meta = { id, stop_id: id, station: r.station, station_name: r.station_name || id, direction: r.direction || id.slice(-1), routes: r.routes || [], label: r.label || id };
     if (!r) r = { status: "missing", message: "The nightly job has not produced a report for this platform yet." };
   }
-  await renderReport(meta, r, { nightly: res.kind === "nightly" });
+  if (isStale(tok)) return;
+  await renderReport(meta, r, { nightly: res.kind === "nightly", tok });
 }
 
 // One platform's report page: a featured target (the hourly build) or any platform (the nightly all-stations job).
-async function renderReport(meta, r, { nightly = false } = {}) {
+async function renderReport(meta, r, { nightly = false, tok = renderToken } = {}) {
   const head = h("div", null, null, app);
   const t1 = h("h1", null, null, head); (meta.routes || []).forEach(x => routeBullet(x, t1)); t1.append(` ${meta.station_name || meta.station}`);
   h("div", "secondary", `${meta.direction === "N" ? "Uptown / northbound" : "Downtown / southbound"} arrivals · ${meta.label}`, head);
@@ -294,6 +317,7 @@ async function renderReport(meta, r, { nightly = false } = {}) {
   try {
     // the nightly report carries its own dwell profile entry; the featured reports read the build's dwell.json
     const dw = nightly ? { stops: r.dwell ? [r.dwell] : [], elasticity: [] } : await load("dwell.json");
+    if (isStale(tok)) return;
     const mine = (dw.stops || []).find(x => x.stop_id === (r.target?.stop_id || r.stop_id || ""));
     if (mine) {
       h("h2", null, "Dwell time at this platform", app);
@@ -330,9 +354,10 @@ function comparisonTable(comps, parent) {
 }
 
 // ---------------------------------------------------------------- lines
-async function lines(idx, line) {
+async function lines(idx, line, tok) {
   try {
     const sc = await load("scorecard.json");
+    if (isStale(tok)) return;
     if ((sc.rows || []).length) {
       h("h2", null, "Network scorecard (observed trains, recent history)", app);
       h("p", "small secondary", `${fmt.compact(sc.n_arrivals)} observed stop arrivals over ${sc.days.toFixed(0)} days, from the all-stops collection and the subwaydata.nyc backfill. Sorted by share of arrivals ≥5 min late and running-time loss.`, app);
@@ -348,6 +373,7 @@ async function lines(idx, line) {
       h("div", "small secondary", "Headway CV: standard deviation ÷ mean of headways at the line's busiest observed stop (0.3 is regular, 0.6+ is bunched). Time lost per trip sums the positive lateness changes along the trip. Sparkline: mean lateness by hour of day.", app);
     }
     const tr = await load("train_runs.json");
+    if (isStale(tok)) return;
     if (tr && tr.n_pairs && tr.overall) {
       h("h2", null, "Do terminals absorb delays? Lateness carried into the next trip", app);
       const card = h("div", "card", null, app);
@@ -367,6 +393,7 @@ async function lines(idx, line) {
     }
   } catch (e) { /* scorecard is optional */ }
   const data = await load("lines.json");
+  if (isStale(tok)) return;
   h("h1", null, "Line trends from MTA Open Data", app);
   h("p", "secondary", "Monthly trains delayed by reported cause, month-over-month and year-over-year change, category over-index versus the system, and customer journey metrics.", app);
   const names = Object.keys(data.lines || {}).sort();
@@ -421,9 +448,10 @@ async function lines(idx, line) {
 }
 
 // ---------------------------------------------------------------- alerts
-async function alerts(idx) {
-  // the engine's assessed alerts (fresh every two minutes) when index.json names them, else the build's snapshot
-  const data = idx && idx.assessed_alerts_url ? await loadUrl(idx.assessed_alerts_url) : await load("alerts.json");
+async function alerts(idx, _arg, tok) {
+  // the engine's assessed alerts (fresh every two minutes) when index.json names them, else the build's snapshot; never cached permanently
+  const data = idx && idx.assessed_alerts_url ? await loadFresh(idx.assessed_alerts_url).catch(() => load("alerts.json")) : await load("alerts.json");
+  if (isStale(tok)) return;
   data.alerts = data.alerts || [];
   h("h1", null, "Service alerts", app);
   h("p", "secondary", `Alerts seen by the collector in the last 24 hours (${data.alerts.length}); active now are listed first. Unplanned delay alerts are tagged with a cause category used by the attribution lenses; planned changes and informational notices are shown separately.`, app);
@@ -446,6 +474,7 @@ async function alerts(idx) {
 
   try {
     const es = await load("event_study.json");
+    if (isStale(tok)) return;
     if (es && es.n_alerts && es.overall) {
       h("h2", null, "What happens around an alert", app);
       const card = h("div", "card", null, app);
@@ -463,8 +492,9 @@ async function alerts(idx) {
 }
 
 // ---------------------------------------------------------------- data / about
-async function dataPage(idx) {
+async function dataPage(idx, _arg, tok) {
   const st = await load("status.json");
+  if (isStale(tok)) return;
   h("h1", null, "Data pipeline and sources", app);
   h("p", "secondary", "A GitHub Actions job polls the MTA GTFS-Realtime feeds for the monitored platforms and their upstream stops, derives observed arrivals, pulls Open Data context, re-runs the analyses and publishes this site.", app);
   const tiles = h("div", "tiles", null, app);
@@ -606,7 +636,7 @@ function renderClientBoard(box, board, schedule) {
   h("p", "tiny muted", `Computed in this browser from the GTFS-Realtime trip updates and vehicle positions (schedule extract from ${(schedule.generated_at || "").slice(0, 16).replace("T", " ")}, service date ${schedule.service_date}). "engine" is the prediction engine's arrival (the feed's ETA calibrated by line and horizon on the collected history, shifted when the position proves it optimistic, plus the expected remaining hold for a held train) with its 80% window${board.hold_model ? `; "if hold persists" adds the 90th percentile of the remaining hold for a train held this long` : ""}. "vs schedule" compares the feed's ETA with the timetable; "feed optimistic" means the train's reported position proves it later than its ETA implies (the arrow shows the corrected lateness); "holding" = stopped ≥ ${((C.hold_sec || 150) / 60).toFixed(1)} min, "stalled" = in transit ${((C.stall_slack_sec || 120) / 60).toFixed(0)} min longer than the scheduled run. The "if hold persists" column adds ${((C.hold_extra_sec || 600) / 60).toFixed(0)} min to held trains and keeps followers of the same route ≥ ${C.min_headway_sec || 90} s behind their leader.`, box);
 }
 
-async function live(idx) {
+async function live(idx, _arg, tok) {
   const root = app; root.replaceChildren();
   const head = h("div", "row between", null, root);
   h("h1", null, "Live status", head);
@@ -617,7 +647,8 @@ async function live(idx) {
   async function draw() {
     let d;
     try { await dataReady; const r = await fetch(liveUrl(idx), { cache: "no-store" }); if (!r.ok) throw new Error(String(r.status)); d = await r.json(); }
-    catch (e) { snapBox.replaceChildren(); const em = h("div", "empty", null, snapBox); h("div", null, "No live snapshot is available yet.", em); h("div", "small muted", "The pipeline publishes data/live.json during each collection run; for continuous 30-second updates turn on the live feeds above or run `mta-insights serve` locally.", em); return; }
+    catch (e) { if (isStale(tok)) return; snapBox.replaceChildren(); const em = h("div", "empty", null, snapBox); h("div", null, "No live snapshot is available yet.", em); h("div", "small muted", "The pipeline publishes data/live.json during each collection run; for continuous 30-second updates turn on the live feeds above or run `mta-insights serve` locally.", em); return; }
+    if (isStale(tok)) return;
     if (!d.generated_ts) { snapBox.replaceChildren(); h("div", "empty", "Live snapshot is starting…", snapBox); return; }
     const now = Date.now() / 1000, age = now - d.generated_ts;
     const root = snapBox; root.replaceChildren();
@@ -717,6 +748,7 @@ async function live(idx) {
     h("p", "tiny muted", "Feed ETAs come from the MTA GTFS-Realtime trip updates. The position column is the train's last reported vehicle position (at / arriving / → next stop, and how long it has been in that state); a train is holding when stopped ≥ 2.5 min and stalled when in transit 2 min longer than the scheduled run, and the feed is optimistic when the position proves the train later than its ETA implies. Model ETAs add the look-back calibration (how much ETAs at this lead time slipped historically at this platform) and the historical effect of active alerts; the range is the p10–p90 of past ETA error. Route status: disrupted = a Delays/Suspended alert, a gap ≥ 2.5× the scheduled headway or median lateness ≥ 8 min; degraded = any unplanned alert, gap ≥ 1.6× or lateness ≥ 4 min.", root);
   }
   await draw();
+  if (isStale(tok)) return;
   liveTimer = setInterval(draw, 60000);
 }
 
@@ -744,7 +776,7 @@ function renderPlanLive(box, board, schedule, feeds) {
   h("div", "tiny muted", "Straight from the feed: the next train of the leg's routes at the origin, its own ETA at the leg's destination, the transfer walk, then the next train there. No model calibration; the snapshot below adds it. Trains holding or stalled right now are flagged.", card);
 }
 
-async function plan(idx, journeyId) {
+async function plan(idx, journeyId, tok) {
   const root0 = app; root0.replaceChildren();
   const head = h("div", "row between", null, root0);
   h("h1", null, "Trip planner: how long will it take right now?", head);
@@ -756,7 +788,8 @@ async function plan(idx, journeyId) {
     const root = snapBox;
     let d;
     try { await dataReady; const r = await fetch(liveUrl(idx), { cache: "no-store" }); if (!r.ok) throw new Error(String(r.status)); d = await r.json(); }
-    catch (e) { root.replaceChildren(); h("div", "empty", "No live snapshot yet. The planner needs data/live.json (published by the collector, or served by mta-insights serve); the live feeds toggle above works without it.", root); return; }
+    catch (e) { if (isStale(tok)) return; root.replaceChildren(); h("div", "empty", "No live snapshot yet. The planner needs data/live.json (published by the collector, or served by mta-insights serve); the live feeds toggle above works without it.", root); return; }
+    if (isStale(tok)) return;
     const journeys = d.journeys || [];
     root.replaceChildren();
     const rf = h("div", "refresh small secondary", null, root); rf.style.justifyContent = "flex-end";
@@ -838,7 +871,9 @@ async function plan(idx, journeyId) {
     }
     // Cross-line context from the route analysis
     try {
-      const ra = await load("routes.json"); const rr = (ra.routes || []).find(x => x.id === j.id);
+      const ra = await load("routes.json");
+      if (isStale(tok)) return;
+      const rr = (ra.routes || []).find(x => x.id === j.id);
       if (rr && rr.findings && rr.findings.length) {
         h("h2", null, "What history says about this route", root);
         const card = h("div", "card", null, root); const ul = h("ul", "findings", null, card);
@@ -857,16 +892,18 @@ async function plan(idx, journeyId) {
     h("li", null, "Signals used: lateness of the train at boarding, unplanned alerts on the route, holidays, weekends, peak, permitted street events and venue events, transit news mentions, precipitation and heat.", ul);
   }
   await draw();
+  if (isStale(tok)) return;
   liveTimer = setInterval(draw, 60000);
 }
 
 
 // ---------------------------------------------------------------- routes (cross-line effects, full route analysis)
 const HOURS = Array.from({ length: 24 }, (_, i) => `${i}`);
-async function routesPage(idx, routeId) {
+async function routesPage(idx, routeId, tok) {
   const root = app; root.replaceChildren();
   let ra;
-  try { ra = await load("routes.json"); } catch (e) { h("h1", null, "Route analysis", root); h("div", "empty", "No route analysis yet (data/routes.json missing).", root); return; }
+  try { ra = await load("routes.json"); } catch (e) { if (isStale(tok)) return; h("h1", null, "Route analysis", root); h("div", "empty", "No route analysis yet (data/routes.json missing).", root); return; }
+  if (isStale(tok)) return;
   const list = ra.routes || [];
   h("h1", null, "Route analysis: transfers and cross-line effects", root);
   if (!list.length) { h("div", "empty", "No journeys configured, or no arrivals collected yet for their stops.", root); return; }
@@ -958,11 +995,12 @@ const cssVarJs = name => getComputedStyle(document.documentElement).getPropertyV
 
 // ---------------------------------------------------------------- model card
 const secTxt = v => v == null ? "–" : `${v.toFixed(0)} s`;
-async function modelPage(idx) {
+async function modelPage(idx, _arg, tok) {
   const root = app; root.replaceChildren();
   h("h1", null, "Arrival model: how good are the predictions?", root);
   let card;
-  try { card = await load("models/arrival.card.json"); } catch (e) { h("div", "empty", "No model card yet (data/models/arrival.card.json).", root); return; }
+  try { card = await load("models/arrival.card.json"); } catch (e) { if (isStale(tok)) return; h("div", "empty", "No model card yet (data/models/arrival.card.json).", root); return; }
+  if (isStale(tok)) return;
   if (card.status !== "ok") { h("div", "empty", `Model not trained: ${card.status}${card.error ? ` (${card.error})` : ""}. Rows available: ${card.n_rows ?? "?"}; needed: ${card.min_rows ?? 500}. The hourly collection and the subwaydata.nyc backfill grow the training set.`, root); return; }
   const ev = card.evaluation || {};
   h("p", "secondary", "Gradient-boosted quantile models predict how much a train's lateness will change between the stop it just served and a stop 1–12 stops ahead, from its state, the traffic ahead, the segment's last few trains, the feed's own forecast, alerts, weather and events. Evaluated on the most recent 20% of the history, never seen in training.", root);
@@ -1006,6 +1044,7 @@ async function modelPage(idx) {
   }
   try {
     const fe = await load("forecast_eval.json");
+    if (isStale(tok)) return;
     if (fe && fe.n) {
       h("h2", null, "Live forecasts scored against what happened", root);
       const c5 = h("div", "card", null, root);
@@ -1032,6 +1071,7 @@ async function modelPage(idx) {
   // the client prediction engine's fitted tables (what the browser and the phone actually run)
   try {
     const cm = await load("client_model.json");
+    if (isStale(tok)) return;
     if (cm && cm.eta_calibration) {
       const cal = cm.eta_calibration, hz = cal.horizons || [], hs = cm.hold_survival || {}, lc = cm.lateness_carry || {};
       const secFmt = v => v == null ? "–" : `${v >= 0 ? "+" : "−"}${Math.abs(v).toFixed(0)} s`, minFmt = v => v == null ? "–" : `${(v / 60).toFixed(1)} min`;
@@ -1061,9 +1101,10 @@ async function modelPage(idx) {
 
 // ---------------------------------------------------------------- disruption climatology (historical alerts archive)
 const DOW = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-async function holdsSection(root) {
+async function holdsSection(root, tok = renderToken) {
   try {
     const hs = await load("holds.json");
+    if (isStale(tok)) return;
     if (hs && hs.n) {
       h("h2", null, "Where trains get held, from the vehicle positions", root);
       const ch = h("div", "card", null, root);
@@ -1092,12 +1133,13 @@ async function holdsSection(root) {
   } catch (e) { /* optional */ }
 }
 
-async function disruptionsPage(idx, routeSel) {
+async function disruptionsPage(idx, routeSel, tok) {
   const root = app; root.replaceChildren();
   h("h1", null, "Disruption climatology: when and where the subway breaks", root);
   let c;
-  try { c = await load("climatology.json"); } catch (e) { h("div", "empty", "No climatology yet (data/climatology.json).", root); await holdsSection(root); return; }
-  if (!c.n_events) { h("div", "empty", "The historical alerts archive (data.ny.gov, since 2020) has not been pulled yet; the hourly context step fetches it.", root); await holdsSection(root); return; }
+  try { c = await load("climatology.json"); } catch (e) { if (isStale(tok)) return; h("div", "empty", "No climatology yet (data/climatology.json).", root); await holdsSection(root, tok); return; }
+  if (isStale(tok)) return;
+  if (!c.n_events) { h("div", "empty", "The historical alerts archive (data.ny.gov, since 2020) has not been pulled yet; the hourly context step fetches it.", root); await holdsSection(root, tok); return; }
   h("p", "secondary", `${fmt.compact(c.n_events)} unplanned disruption events (delays, suspensions, reroutes, skipped stops, slow speeds) from the MTA service-alert archive over ${c.weeks.toFixed(0)} weeks (${new Date(c.first_ts * 1000).toLocaleDateString()} – ${new Date(c.last_ts * 1000).toLocaleDateString()}). Each event is one alert thread; its duration is the time from the first to the last update.`, root);
   const tiles = h("div", "tiles", null, root);
   const perWeek = c.n_events / c.weeks;
@@ -1127,7 +1169,8 @@ async function disruptionsPage(idx, routeSel) {
     const g = c.grid_by_route[sel.value];
     heatmap(c3, { title: `${sel.value}: disruption events per week starting in each hour`, rows: DOW, cols: HOURS, values: g, format: fmt.num1, colLabelEvery: 3 });
   }
-  await holdsSection(root);
+  await holdsSection(root, tok);
+  if (isStale(tok)) return;
   h("h2", null, "Causes and how long they last", root);
   const c4 = h("div", "card", null, root); const wrap = h("div", "table-wrap", null, c4); const t = h("table", null, null, wrap);
   const tr = h("tr", null, null, h("thead", null, null, t)); ["cause", "events", "share", "median duration", "p90 duration"].forEach((x, i) => h("th", i ? "num" : "", x, tr));
@@ -1142,7 +1185,7 @@ async function disruptionsPage(idx, routeSel) {
 
 
 // ---------------------------------------------------------------- line view (Marey chart + where time is lost)
-async function linePage(idx, arg) {
+async function linePage(idx, arg, tok) {
   const root = app; root.replaceChildren();
   const avail = idx.lines_view || [];
   h("h1", null, "Line view: every train on the line", root);
@@ -1155,12 +1198,14 @@ async function linePage(idx, arg) {
   sel.value = key; sel.addEventListener("change", () => { location.hash = `#/line/${sel.value}`; });
   const ctl = h("span", null, null, filters); ctl.style.marginLeft = "auto";
   let d;
-  try { d = await load(`lines/${key}.json`); } catch (e) { h("div", "empty", `No data for ${key}.`, root); return; }
+  try { d = await load(`lines/${key}.json`); } catch (e) { if (isStale(tok)) return; h("div", "empty", `No data for ${key}.`, root); return; }
+  if (isStale(tok)) return;
   const snap = d.snapshot, dev = d.deviation;
   const route = snap.route;
   let sim = null;
   try { const lv = await fetch(liveUrl(idx), { cache: "no-store" }); if (lv.ok) { const live = await lv.json(); sim = (live.simulation || []).find(e => e.route === route && e.direction === snap.direction) || null;
     if (sim && Math.abs((sim.scenarios.baseline.now || 0) - snap.now) > 1800) sim = null; } } catch (e) { /* optional */ }
+  if (isStale(tok)) return;
   const simName = sid => { const st = sim && sim.scenarios.baseline.stops.find(x => x.stop_id === sid); return st ? st.name : sid; };
   const tiles = h("div", "tiles", null, root);
   const lateNow = snap.live.filter(t => t.lateness != null).map(t => t.lateness);
@@ -1204,6 +1249,7 @@ async function linePage(idx, arg) {
   }
   try {
     const trust = await load("eta_trust.json");
+    if (isStale(tok)) return;
     const tr = (trust.by_route || {})[route] || (trust.overall || []);
     if (tr.length) {
       h("h2", null, "How far ahead can the countdown clock be trusted?", root);
@@ -1253,14 +1299,16 @@ function combobox(parent, { placeholder, items, value, render, onPick, width = "
   return { input, wrap };
 }
 
-async function travelPage(idx, arg) {
+async function travelPage(idx, arg, tok) {
   const root = app; root.replaceChildren();
   const head = h("div", "row between", null, root);
   h("h1", null, "Travel mode: every way to get there, live", head);
   const statusEl = h("div", "small secondary", "loading…", head);
   let schedule;
-  try { schedule = await load("client_schedule.json"); } catch (e) { h("div", "empty", "Travel mode needs data/client_schedule.json, which the site build publishes.", root); return; }
-  const [clines, holds, trust, clim, live, segs, cmodel] = await Promise.all([load("client_lines.json").catch(() => null), load("holds.json").catch(() => null), load("eta_trust.json").catch(() => null), load("climatology.json").catch(() => null), load("live.json").catch(() => null), load("segments.json").catch(() => null), load("client_model.json").catch(() => null)]);
+  try { schedule = await load("client_schedule.json"); } catch (e) { if (isStale(tok)) return; h("div", "empty", "Travel mode needs data/client_schedule.json, which the site build publishes.", root); return; }
+  if (isStale(tok)) return;
+  const [clines, holds, trust, clim, live, segs, cmodel] = await Promise.all([load("client_lines.json").catch(() => null), load("holds.json").catch(() => null), load("eta_trust.json").catch(() => null), load("climatology.json").catch(() => null), loadFresh(liveUrl(idx)).catch(() => null), load("segments.json").catch(() => null), load("client_model.json").catch(() => null)]);
+  if (isStale(tok)) return;
   const segKey = (k, stop) => (segs && segs.by_key || {})[`${k}|${stop}`] || null;
   const lineSched = (clines && clines.lines) || {};
   const index = stationIndex(schedule);
@@ -1276,7 +1324,10 @@ async function travelPage(idx, arg) {
     if (!oId || !index.stations.has(oId)) oId = stationsSorted[0].id;
   }
   const reach = reachableStations(schedule, index, oId);
-  if (!dId || !reach.has(dId)) { dId = saved && reach.has(saved.dId) ? saved.dId : ([...reach.entries()].find(([, e]) => e.how === "direct") || [...reach.keys()].map(k => [k]))[0]; }
+  if (!dId || !reach.has(dId)) {
+    const direct = [...reach.entries()].find(([, e]) => e.how === "direct");
+    dId = saved && reach.has(saved.dId) ? saved.dId : (direct ? direct[0] : [...reach.keys()][0]);
+  }
   try { localStorage.setItem("travel2", JSON.stringify({ oId, dId })); } catch {}
   const go = (o, d, p) => { location.hash = `#/travel/${encodeURIComponent(o)}/${d ? encodeURIComponent(d) : ""}${p ? "/" + encodeURIComponent(p) : ""}`; };
   const origin = index.stations.get(oId), dest = dId ? index.stations.get(dId) : null;
@@ -1305,6 +1356,7 @@ async function travelPage(idx, arg) {
   const keysUsed = [...new Set(paths.flatMap(p => p.legs.map(l => l.keys[0])))];
   const devByKey = {};
   await Promise.all(keysUsed.map(async k => { try { const d = await load(`lines/${k}.json`); devByKey[k] = d; } catch (e) { devByKey[k] = null; } }));
+  if (isStale(tok)) return;
   const holdMap = new Map(((holds && holds.by_stop) || []).map(x => [x.stop_id, x]));
   const typicalAt = (key, i) => { const d = devByKey[key] && devByKey[key].deviation; if (!d) return null; const line = schedule.lines[key]; const r = (d.stops || []).findIndex(s => s.stop_id === line.stops[i]); const v = r >= 0 && d.grid[r] ? d.grid[r][parts.hour] : null; return v == null ? null : v; };
   const legTypical = leg => { const k = leg.keys[0], [fi, ti] = leg.idx[k]; let s = 0, any = false; for (let i = fi + 1; i <= ti; i++) { const v = typicalAt(k, i); if (v != null) { s += v; any = true; } } return any ? s : null; };
@@ -1520,10 +1572,11 @@ async function travelPage(idx, arg) {
   }
   function onBoards() { const now = nowRef(); predictAll(); for (const p of paths) p.live = pathTrips(state.predBoards, schedule, p, now)[0] || null; if (!pathId) selected = rank()[0]; drawPaths(); renderLive(); }
   drawPaths(); drawDetail();
+  if (isStale(tok)) return;
   clientLive = createClientLive({ base: DATA, feedKeys: () => feedKeys,
-    onUpdate: (board, sch, feeds) => { for (const k of involvedKeys) { const [r, d] = k.split("_"); if (sch.lines[k]) state.boards[k] = lineBoard(sch, lineSched[k] || [], feeds, r, d, board.now); } state.lbNow = board.now; state.alerts = board.alerts;
+    onUpdate: (board, sch, feeds) => { if (isStale(tok)) return; for (const k of involvedKeys) { const [r, d] = k.split("_"); if (sch.lines[k]) state.boards[k] = lineBoard(sch, lineSched[k] || [], feeds, r, d, board.now); } state.lbNow = board.now; state.alerts = board.alerts;
       statusEl.textContent = `live from ${feedKeys.length} MTA feed${feedKeys.length > 1 ? "s" : ""} · ${state.demo ? "recorded snapshot" : `polled ${hhmmss(board.now)} ET, next in ${Math.round((board.next_poll_ms || 30000) / 1000)} s (aligned to the feed's 30-second updates)`}`; onBoards(); },
-    onError: e => { statusEl.textContent = `feeds unreachable from this browser (${e.message || e})`; if (!state.lbNow) { const fb = fallbackBoards(); if (fb) { state.boards = fb; statusEl.textContent += "; showing the pipeline's last line snapshots"; onBoards(); } } } });
+    onError: e => { if (isStale(tok)) return; statusEl.textContent = `feeds unreachable from this browser (${e.message || e})`; if (!state.lbNow) { const fb = fallbackBoards(); if (fb) { state.boards = fb; statusEl.textContent += "; showing the pipeline's last line snapshots"; onBoards(); } } } });
   clientLive.start();
-  liveTimer = setInterval(() => { tickDiagram(); tickTiles(); }, 1000);
+  liveTimer = setInterval(() => { if (isStale(tok)) return; tickDiagram(); tickTiles(); }, 1000);
 }

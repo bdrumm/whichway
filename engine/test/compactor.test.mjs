@@ -92,6 +92,8 @@ test("a compaction writes every day file with the deduped rows, the subsets, the
   assert.equal(manifest.days[DAY].arrivals_all.etag, head.etag);
   const runs = JSON.parse(lake.text("runs.json"));
   assert.equal(runs.length, 1); assert.equal(runs[0].kind, "collect"); assert.equal(runs[0].source, "engine");
+  assert.deepEqual(runs[0].feeds, ["1234567S"]);
+  assert.equal(runs[0].arrivals, runs[0].per_feed.reduce((n, f) => n + f.arrivals, 0));
   assert.equal(runs[0].per_feed[0].feed, "1234567S"); assert.equal(runs[0].per_feed[0].polls, 41); assert.match(runs[0].iso, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}-0[45]:00$/);
   assert.deepEqual(await dirtyDays(db), []);
   assert.equal((await db.prepare("SELECT COUNT(*) n FROM compactions").first()).n, 5);
@@ -190,4 +192,21 @@ test("compactTable with no rows for a subset deletes a stale file rather than wr
   const files = await compactTable(db, lake, "dwells", DAY, { stops: new Set(["nowhere"]), now: 1 });
   assert.deepEqual(files.map(f => [f.prefix, f.rows, !!f.deleted]), [["dwells_all", 1, false], ["dwells", 0, true], ["holds", 0, true]]);
   assert.equal(await lake.head(`holds/${DAY}.csv.gz`), null);
+});
+
+test("dirty_days stays intact if writing manifest.json to R2 fails", async () => {
+  const now = dayBounds(DAY)[1] - 3600;
+  const { db, lake, env } = await seeded(now);
+  const dirtyBefore = (await dirtyDays(db)).length;
+  assert.equal(dirtyBefore, 5);
+  const origPut = lake.put.bind(lake);
+  lake.put = async (key, value, opts) => {
+    if (key === "manifest.json") throw new Error("R2 manifest put failed");
+    return origPut(key, value, opts);
+  };
+  await assert.rejects(() => compact(env, { now }), /R2 manifest put failed/);
+  assert.equal((await dirtyDays(db)).length, dirtyBefore, "dirty_days must not be cleared before manifest.json succeeds");
+  lake.put = origPut;
+  await compact(env, { now: now + 60 });
+  assert.equal((await dirtyDays(db)).length, 0, "dirty_days cleared once manifest.json succeeds");
 });

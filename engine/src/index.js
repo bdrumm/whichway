@@ -32,9 +32,14 @@ const LINE_RE = /^\/api\/line\/([A-Z0-9]{1,3})_([NS])$/;
 
 export const poller = env => env.POLLER.get(env.POLLER.idFromName("main"));
 
-async function cached(request, ctx, ttlSec, produce) {
+export function canonicalCacheUrl(request, normalizedPath, query = "") {
+  const url = new URL(request.url);
+  return `${url.origin}${normalizedPath}${query ? `?${query}` : ""}`;
+}
+
+async function cached(cacheUrl, ctx, ttlSec, produce) {
   const cache = globalThis.caches && globalThis.caches.default;
-  const key = new Request(new URL(request.url).toString(), { method: "GET" });
+  const key = new Request(cacheUrl, { method: "GET" });
   if (cache) { const hit = await cache.match(key); if (hit) return hit; }
   const resp = await produce();
   if (cache && resp.status === 200 && ctx) {
@@ -46,8 +51,9 @@ async function cached(request, ctx, ttlSec, produce) {
 }
 
 /** The document the object holds, with the edge cache and conditional GET. */
-async function docFromPoller(request, env, ctx, path, ttlSec) {
-  const resp = await cached(request, ctx, ttlSec, async () => {
+async function docFromPoller(request, env, ctx, normalizedPath, path, ttlSec) {
+  const cacheUrl = canonicalCacheUrl(request, normalizedPath);
+  const resp = await cached(cacheUrl, ctx, ttlSec, async () => {
     const r = await poller(env).fetch(new Request(`https://poller${path}`));
     if (r.status !== 200) { const body = await r.text(); return new Response(body, { status: r.status === 503 ? 503 : 502, headers: { "content-type": "application/json; charset=utf-8", "retry-after": "30", "cache-control": "no-store" } }); }
     const h = new Headers(r.headers); h.set("cache-control", `public, max-age=${ttlSec}`);
@@ -77,8 +83,8 @@ export async function handle(request, env, ctx) {
     const body = { ...h, compaction, today: localDate(Date.now() / 1000) };
     return withCors(json(h.ok ? 200 : 503, body, { "cache-control": "no-store" }));
   }
-  if (p === "/data/live.json") return withCors(await docFromPoller(request, env, ctx, "/live.json", 5));
-  if (p === "/data/alerts.json") return withCors(await docFromPoller(request, env, ctx, "/alerts.json", 30));
+  if (p === "/data/live.json") return withCors(await docFromPoller(request, env, ctx, p, "/live.json", 5));
+  if (p === "/data/alerts.json") return withCors(await docFromPoller(request, env, ctx, p, "/alerts.json", 30));
   if (p === "/feeds/alerts.json") {
     const r = await poller(env).fetch(new Request("https://poller/feeds/alerts.json"));
     if (r.status === 200) return withCors(new Response(r.body, { status: 200, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "public, max-age=30" } }));
@@ -95,11 +101,15 @@ export async function handle(request, env, ctx) {
     return withCors(method === "HEAD" ? headOf(resp) : resp);
   }
   if ((m = STATION_RE.exec(p))) {
-    const resp = await cached(request, ctx, 30, async () => json(200, await stationApi(env.DB, m[1], { hours: url.searchParams.get("hours") || 2 }), { "cache-control": "public, max-age=30" }));
+    const hours = Math.min(48, Math.max(0.25, Number(url.searchParams.get("hours")) || 2));
+    const cacheUrl = canonicalCacheUrl(request, p, `hours=${hours}`);
+    const resp = await cached(cacheUrl, ctx, 30, async () => json(200, await stationApi(env.DB, m[1], { hours }), { "cache-control": "public, max-age=30" }));
     return withCors(resp);
   }
   if ((m = LINE_RE.exec(p))) {
-    const resp = await cached(request, ctx, 30, async () => json(200, await lineApi(env.DB, m[1], m[2], { minutes: url.searchParams.get("minutes") || 60 }), { "cache-control": "public, max-age=30" }));
+    const minutes = Math.min(24 * 60, Math.max(5, Number(url.searchParams.get("minutes")) || 60));
+    const cacheUrl = canonicalCacheUrl(request, p, `minutes=${minutes}`);
+    const resp = await cached(cacheUrl, ctx, 30, async () => json(200, await lineApi(env.DB, m[1], m[2], { minutes }), { "cache-control": "public, max-age=30" }));
     return withCors(resp);
   }
   if ((m = REPORT_RE.exec(p))) return withCors(await r2Response(env.LAKE, `${m[1]}/${m[2]}.json`, request, { cacheControl: "public, max-age=300" }));

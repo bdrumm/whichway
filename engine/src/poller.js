@@ -19,8 +19,11 @@ import { assessAlerts } from "./assess.js";
 
 export const DEFAULT_SITE_BASE = "https://bdrumm.github.io/whichway/data";
 export const SITE_REFRESH_SEC = 3600;
+export const SITE_RETRY_BASE_SEC = 30;
+export const SITE_RETRY_MAX_SEC = 900;
 export const OUTBOX_MAX = 20;
 export const OUTBOX_RETRY_PER_TICK = 3;
+export const OUTBOX_MAX_ATTEMPTS = 2;
 export const ALERT_TOUCH_SEC = 900;        // an unchanged alert is re-written to D1 this often (its last_seen_ts)
 export const ALERT_KEEP_SEC = 7 * 86400;   // gone alerts leave the book after a week
 export const STALE_TICKS = 4;              // a feed timestamp unchanged this many ticks is stale
@@ -74,6 +77,8 @@ export class Poller {
     this.holdsRestored = false;
     this.tick = { n: 0, ts: null, ms: null, feeds: {}, alerts: { last_ts: null, n_rows: null, error: null }, d1: { last_write_ts: null, last_error: null, outbox: 0, rows_written_today: 0, rows_written_day: null, writes_today: 0 }, errors: [] };
     this.lastAlertsDoc = null;
+    this._tickInFlight = null;
+    this._flushInFlight = null;
     this.restored = state.blockConcurrencyWhile(() => this.restore());
   }
 
@@ -95,7 +100,7 @@ export class Poller {
   }
 
   trackerOptions() {
-    return { at: { pollIntervalSec: POLL_SEC, sampleStops: this.cfg.sample_stops ? new Set(this.cfg.sample_stops) : null }, dt: { holdSec: HOLD_SEC } };
+    return { at: { pollIntervalSec: POLL_SEC, sampleStops: this.cfg.sample_stops ? new Set(this.cfg.sample_stops) : new Set() }, dt: { holdSec: HOLD_SEC } };
   }
 
   trackersFor(key) {
@@ -129,7 +134,7 @@ export class Poller {
   /** client_schedule/lines/model.json and delay_model.json from the site, stops_of_interest.json and an optional
    *  live_model.json from the lake. Partial failures keep the previous copy of each. */
   async loadSite(now) {
-    const site = this.site || { schedule: null, lines: null, model: null, delayModel: null, liveModel: null, loaded_ts: null, errors: {} };
+    const site = this.site || { schedule: null, lines: null, model: null, delayModel: null, liveModel: null, loaded_ts: null, next_refresh_ts: null, fail_count: 0, errors: {} };
     const fetches = { schedule: "client_schedule.json", lines: "client_lines.json", model: "client_model.json", delayModel: "delay_model.json" };
     await Promise.all(Object.entries(fetches).map(async ([k, f]) => {
       try { site[k] = await this.fetchJson(`${this.siteBase}/${f}`); delete site.errors[k]; } catch (e) { site.errors[k] = String(e && e.message || e); }
@@ -143,14 +148,22 @@ export class Poller {
           const sample = Array.isArray(doc.sample_stops) ? doc.sample_stops : stops;
           this.cfg = { stops, sample_stops: sample, loaded_ts: now };
           await this.storage.put("cfg", this.cfg);
-          const set = sample ? new Set(sample) : null;
+          const set = sample ? new Set(sample) : new Set();
           for (const t of this.trackers.values()) t.at.sampleStops = set;
           delete site.errors.stops;
         } else site.errors.stops = "config/stops_of_interest.json missing in the lake";
       } catch (e) { site.errors.stops = String(e && e.message || e); }
       try { const o = await this.env.LAKE.get("site/live_model.json"); site.liveModel = o ? await o.json() : null; delete site.errors.liveModel; } catch (e) { site.errors.liveModel = String(e && e.message || e); }
     }
-    site.loaded_ts = now;
+    if (!site.errors.schedule && site.schedule) {
+      site.loaded_ts = now;
+      site.fail_count = 0;
+      site.next_refresh_ts = now + SITE_REFRESH_SEC;
+    } else {
+      site.fail_count = (site.fail_count || 0) + 1;
+      const backoff = Math.min(SITE_RETRY_MAX_SEC, SITE_RETRY_BASE_SEC * (2 ** (site.fail_count - 1)));
+      site.next_refresh_ts = now + backoff;
+    }
     this.site = site;
     return site;
   }
@@ -194,13 +207,26 @@ export class Poller {
     } catch (e) { this.noteError("holds", e); }
   }
 
-  /** One poll at ``now`` (epoch seconds). Returns the tick record. */
+  /** One poll at ``now`` (epoch seconds). Guarded against re-entrancy with alarm(), /admin/tick and /admin/flush. */
   async runTick(now = nowSec()) {
+    if (this._tickInFlight) return this._tickInFlight;
+    const prevFlush = this._flushInFlight;
+    const p = (async () => {
+      if (prevFlush) { try { await prevFlush; } catch {} }
+      return this._runTick(now);
+    })();
+    this._tickInFlight = p;
+    try { return await p; }
+    finally { if (this._tickInFlight === p) this._tickInFlight = null; }
+  }
+
+  async _runTick(now = nowSec()) {
     await this.restored;
     const t0 = Date.now();
     const n = (this.tick.n || 0) + 1;
     if (!this.holdsRestored) await this.restoreHolds(now);
-    if (!this.site || now - (this.site.loaded_ts || 0) >= SITE_REFRESH_SEC) {
+    const siteDue = !this.site || (this.site.next_refresh_ts != null ? now >= this.site.next_refresh_ts : now - (this.site.loaded_ts || 0) >= SITE_REFRESH_SEC);
+    if (siteDue) {
       try { await this.loadSite(now); } catch (e) { this.noteError("site", e); }
       pruneTrainHistory(now);   // the boards' per-vehicle memory in vendor/rt-client.js would otherwise grow for the isolate's life
     }
@@ -279,42 +305,138 @@ export class Poller {
     return { n_rows: rows.length, n_book: this.book.entries.size, n_written: toWrite.length, n_new: r.new.length, n_changed: r.changed.length, n_gone: r.gone.length };
   }
 
-  /** The tick's rows in one D1 transaction; on failure the batch waits in the outbox for a later tick. */
+  async _execBatches(db, batches, now, day, poll) {
+    const stmts = [];
+    const createdAll = [];
+    for (const b of batches) {
+      const { stmts: s, created } = batchStatements(db, b, now, this.known);
+      stmts.push(...s); createdAll.push(...created); created.forEach(c => this.known.add(c));
+      if (b.alerts && b.alerts.length) { stmts.push(...alertStatements(db, b.alerts)); stmts.push(dirtyStatement(db, "alerts", day, now, b.alerts.length)); }
+    }
+    if (poll) {
+      stmts.push(pollStatement(db, { ts: now, rows: batches.reduce((n, b) => n + b.n, 0), errors: Object.values(this.tick.feeds).filter(f => !f.ok).map(f => f.error), ...poll }));
+    }
+    if (!stmts.length) return 0;
+    try {
+      const res = await db.batch(stmts);
+      let written = 0; for (const r of res) written += Number(r && r.meta && r.meta.rows_written) || 0;
+      return written;
+    } catch (e) {
+      for (const c of createdAll) this.known.delete(c);
+      throw e;
+    }
+  }
+
+  /** The tick's rows in one D1 transaction; on failure, isolate poison outbox entries so healthy ticks keep flowing. */
   async writeBatch(batch, now, poll) {
     const db = this.env.DB;
     const day = localDate(now);
     if (this.tick.d1.rows_written_day !== day) { this.tick.d1.rows_written_day = day; this.tick.d1.rows_written_today = 0; this.tick.d1.writes_today = 0; }
     if (!db) { this.tick.d1.last_error = "no DB binding"; return; }
     const pending = await this.loadOutbox();
-    const stmts = [];
-    let createdAll = [];
     const batches = [...pending.map(p => p.batch), batch];
-    for (const b of batches) {
-      const { stmts: s, created } = batchStatements(db, b, now, this.known);
-      stmts.push(...s); createdAll.push(...created); created.forEach(c => this.known.add(c));
-      if (b.alerts && b.alerts.length) { stmts.push(...alertStatements(db, b.alerts)); stmts.push(dirtyStatement(db, "alerts", day, now, b.alerts.length)); }
-    }
-    stmts.push(pollStatement(db, { ts: now, rows: batches.reduce((n, b) => n + b.n, 0), errors: Object.values(this.tick.feeds).filter(f => !f.ok).map(f => f.error), ...poll }));
     try {
-      const res = await db.batch(stmts);
-      let written = 0; for (const r of res) written += Number(r && r.meta && r.meta.rows_written) || 0;
+      const written = await this._execBatches(db, batches, now, day, poll);
       this.tick.d1.last_write_ts = now; this.tick.d1.last_error = null;
       this.tick.d1.rows_written_today += written; this.tick.d1.writes_today += 1;
-      if (pending.length) { await this.storage.delete(pending.map(p => p.key)); }
+      if (pending.length) { await this.deleteOutboxKeys(pending.map(p => p.key)); }
       this.tick.d1.outbox = Math.max(0, (await this.storage.list({ prefix: "outbox:" })).size);
+      return;
     } catch (e) {
-      for (const c of createdAll) this.known.delete(c);
+      if (!pending.length) {
+        this.tick.d1.last_error = `${isoLocal(now)} ${String(e && e.message || e).slice(0, 300)}`;
+        await this.pushOutbox(batch, now);
+        return;
+      }
+    }
+    // Combined write failed with pending outbox entries: isolate whether D1 is down or a single outbox entry is poison.
+    try {
+      const written = await this._execBatches(db, [batch], now, day, poll);
+      this.tick.d1.last_write_ts = now; this.tick.d1.last_error = null;
+      this.tick.d1.rows_written_today += written; this.tick.d1.writes_today += 1;
+    } catch (e) {
       this.tick.d1.last_error = `${isoLocal(now)} ${String(e && e.message || e).slice(0, 300)}`;
       await this.pushOutbox(batch, now);
+      return;
     }
+    for (const p of pending) {
+      try {
+        const written = await this._execBatches(db, [p.batch], now, day, null);
+        this.tick.d1.rows_written_today += written; this.tick.d1.writes_today += 1;
+        await this.deleteOutboxKeys([p.key]);
+      } catch (e) {
+        const attempts = (p.attempts || 0) + 1;
+        this.tick.d1.last_error = `${isoLocal(now)} ${String(e && e.message || e).slice(0, 300)}`;
+        if (attempts >= OUTBOX_MAX_ATTEMPTS) {
+          this.noteError("outbox-poison", `${p.key}: ${String(e && e.message || e)}`);
+          await this.deleteOutboxKeys([p.key]);
+        } else {
+          await this.putOutboxPayload(p.key, p.batch, attempts);
+        }
+      }
+    }
+    this.tick.d1.outbox = Math.max(0, (await this.storage.list({ prefix: "outbox:" })).size);
+  }
+
+  async putOutboxPayload(key, batch, attempts = 0) {
+    const bytes = await gzipText(JSON.stringify({ ...batch.toJSON(), alerts: batch.alerts || [], attempts }));
+    const prev = await this.storage.get(key);
+    const prevN = prev && typeof prev === "object" && prev.chunked ? prev.n : 0;
+    if (bytes.length <= CHUNK_BYTES) {
+      await this.storage.put(key, bytes);
+      if (prevN > 0) await this.storage.delete(Array.from({ length: prevN }, (_, i) => `outbox_chunk:${key}:${i}`));
+      return;
+    }
+    const n = Math.ceil(bytes.length / CHUNK_BYTES);
+    const obj = { [key]: { chunked: true, n, bytes: bytes.length } };
+    for (let i = 0; i < n; i++) obj[`outbox_chunk:${key}:${i}`] = bytes.slice(i * CHUNK_BYTES, (i + 1) * CHUNK_BYTES);
+    await this.storage.put(obj);
+    if (prevN > n) await this.storage.delete(Array.from({ length: prevN - n }, (_, i) => `outbox_chunk:${key}:${n + i}`));
+  }
+
+  async readOutboxBytes(key, raw) {
+    if (raw && typeof raw === "object" && !(raw instanceof Uint8Array) && !ArrayBuffer.isView(raw) && raw.chunked) {
+      const ckeys = Array.from({ length: raw.n }, (_, i) => `outbox_chunk:${key}:${i}`);
+      const parts = await this.storage.get(ckeys);
+      const out = new Uint8Array(raw.bytes);
+      let o = 0;
+      for (const ck of ckeys) {
+        const part = parts.get(ck);
+        if (!part) return null;
+        const u = part instanceof Uint8Array ? part : new Uint8Array(part);
+        out.set(u, o); o += u.length;
+      }
+      return out;
+    }
+    return raw instanceof Uint8Array ? raw : new Uint8Array(raw);
+  }
+
+  async deleteOutboxKeys(keys) {
+    if (!keys.length) return;
+    const vals = await this.storage.get(keys);
+    const all = [...keys];
+    for (const k of keys) {
+      const v = vals.get(k);
+      if (v && typeof v === "object" && v.chunked && v.n > 0) {
+        for (let i = 0; i < v.n; i++) all.push(`outbox_chunk:${k}:${i}`);
+      }
+    }
+    await this.storage.delete(all);
   }
 
   async loadOutbox() {
     const m = await this.storage.list({ prefix: "outbox:", limit: OUTBOX_RETRY_PER_TICK });
     const out = [];
-    for (const [key, bytes] of m) {
-      try { const o = JSON.parse(await gunzipText(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes))); const b = RowBatch.fromJSON(o); b.alerts = o.alerts || []; out.push({ key, batch: b }); }
-      catch { await this.storage.delete(key); }
+    for (const [key, raw] of m) {
+      try {
+        const bytes = await this.readOutboxBytes(key, raw);
+        if (!bytes) { await this.deleteOutboxKeys([key]); continue; }
+        const o = JSON.parse(await gunzipText(bytes));
+        const b = RowBatch.fromJSON(o); b.alerts = o.alerts || [];
+        out.push({ key, batch: b, attempts: Number(o.attempts) || 0 });
+      } catch {
+        await this.deleteOutboxKeys([key]);
+      }
     }
     return out;
   }
@@ -322,9 +444,17 @@ export class Poller {
   async pushOutbox(batch, now) {
     if (batch.n === 0 && !(batch.alerts && batch.alerts.length)) return;
     const all = await this.storage.list({ prefix: "outbox:" });
-    if (all.size >= OUTBOX_MAX) { const oldest = [...all.keys()].sort().slice(0, all.size - OUTBOX_MAX + 1); await this.storage.delete(oldest); }
-    const bytes = await gzipText(JSON.stringify({ ...batch.toJSON(), alerts: batch.alerts || [] }));
-    await this.storage.put(`outbox:${now.toFixed(3)}`, bytes);
+    if (all.size >= OUTBOX_MAX) {
+      const oldest = [...all.keys()].sort().slice(0, all.size - OUTBOX_MAX + 1);
+      await this.deleteOutboxKeys(oldest);
+    }
+    let key = `outbox:${now.toFixed(3)}`;
+    if (all.has(key)) {
+      let seq = 1;
+      while (all.has(`${key}:${seq}`)) seq += 1;
+      key = `${key}:${seq}`;
+    }
+    await this.putOutboxPayload(key, batch, 0);
     this.tick.d1.outbox = Math.min(OUTBOX_MAX, all.size + 1);
   }
 
@@ -372,6 +502,19 @@ export class Poller {
 
   /** Flush the trackers (source "flush", confidence ≤ 0.7) — the admin's way to close out before a long stop. */
   async flush(now = nowSec()) {
+    if (this._flushInFlight) return this._flushInFlight;
+    const prevTick = this._tickInFlight;
+    const p = (async () => {
+      await this.restored;
+      if (prevTick) { try { await prevTick; } catch {} }
+      return this._flush(now);
+    })();
+    this._flushInFlight = p;
+    try { return await p; }
+    finally { if (this._flushInFlight === p) this._flushInFlight = null; }
+  }
+
+  async _flush(now = nowSec()) {
     const batch = new RowBatch();
     let n = 0;
     for (const [key, t] of this.trackers) { const rows = t.at.flush(now); batch.add("arrivals", rows, key); n += rows.length; }
@@ -385,7 +528,7 @@ export class Poller {
     const url = new URL(request.url);
     const p = url.pathname;
     const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json; charset=utf-8" } });
-    if (p === "/health") { try { await this.ensureAlarm(); } catch {} return json(200, this.health()); }
+    if (p === "/health") return json(200, this.health());
     if (p === "/live.json" || p === "/alerts.json") {
       const d = p === "/live.json" ? this.docs.live : this.docs.alerts;
       if (!d) return json(503, { error: "not built yet", tick: this.tick.n, site: this.site ? this.site.errors : "not loaded" });

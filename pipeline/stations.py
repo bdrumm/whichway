@@ -33,6 +33,7 @@ from mta_delay_insights import config
 from mta_delay_insights.analysis.dwell import dwell_profile
 from mta_delay_insights.analysis.engine import AnalysisRequest, analyze_station
 from mta_delay_insights.analysis.holds import hold_summary
+from mta_delay_insights.analysis.metrics import merge_intervals
 from mta_delay_insights.collect.dwells import HOLD_SEC
 from mta_delay_insights.realtime.propagation import fit_model
 from mta_delay_insights.sources.alerts import alert_kind
@@ -265,7 +266,7 @@ def coverage_intervals(data_dir: str | Path, arrivals_per_day: dict[str, int] | 
             out.extend((float(a), float(b)) for a, b in fn(data_dir) if b > a)
     except Exception:
         pass
-    return sorted(set(out))
+    return merge_intervals(out)
 
 
 def _windows(arrivals: pd.DataFrame, now: datetime) -> tuple[datetime, datetime, datetime, datetime, dict]:
@@ -466,17 +467,32 @@ def featured_platforms(static: StaticGTFS, targets: dict | None) -> dict[str, st
 
 
 def catalog(summaries: list[dict], static: StaticGTFS, targets: dict | None = None, now: datetime | None = None,
-            service_date: date | None = None) -> dict:
+            service_date: date | None = None, existing: dict | None = None) -> dict:
     """``stations.json``: every platform of the schedule with its routes, complex, featured id and the latest
-    summary's status, severity and verdict (``missing`` when no shard reported it)."""
+    summary's status, severity and verdict (``missing`` when no shard reported it).
+
+    When ``existing`` is provided (the previously published ``stations.json``), shards not present in
+    ``summaries`` keep their prior entries and shard metadata instead of being overwritten as ``missing``
+    (e.g. during a single-shard ``workflow_dispatch`` run)."""
     now = (now or datetime.now(NY_TZ)).astimezone(NY_TZ)
     if service_date is None:
         # the platforms the shards analysed: their service date, else the one in force now
         dates = [s.get("service_date") for s in summaries if s.get("service_date")]
         service_date = date.fromisoformat(max(dates)) if dates else service_date_at(now)
     pr = platform_routes(static, service_date)
+    updated_shards = {s["shard"] for s in summaries if s.get("shard")}
     by_id: dict[str, dict] = {}
     shards: dict[str, dict] = {}
+    if isinstance(existing, dict):
+        for sh, meta in (existing.get("shards") or {}).items():
+            if sh not in updated_shards and isinstance(meta, dict):
+                shards[sh] = dict(meta)
+        for p in existing.get("stations") or []:
+            if not isinstance(p, dict):
+                continue
+            sid = p.get("stop_id") or p.get("id")
+            if sid and p.get("shard") not in updated_shards:
+                by_id[sid] = dict(p)
     for s in summaries:
         shards[s["shard"]] = {k: s.get(k) for k in ("generated_at", "n_platforms", "n_ok", "seconds", "seconds_per_platform")}
         for p in s.get("platforms", []):
@@ -516,6 +532,7 @@ def main(argv=None) -> int:
     c.add_argument("--summaries", nargs="+", required=True)
     c.add_argument("--gtfs", default="data/gtfs_subway.zip")
     c.add_argument("--targets", default=None)
+    c.add_argument("--existing", default=None, help="existing stations.json to preserve shards absent from --summaries")
     c.add_argument("--out", required=True)
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", stream=sys.stderr)
@@ -533,7 +550,13 @@ def main(argv=None) -> int:
             summaries.append(json.loads(Path(p).read_text()))
         except Exception as exc:
             log.warning("summary %s unreadable: %s", p, exc)
-    cat = catalog(summaries, StaticGTFS.load(args.gtfs), lib.load_targets(args.targets))
+    existing = None
+    if args.existing and Path(args.existing).is_file():
+        try:
+            existing = json.loads(Path(args.existing).read_text())
+        except Exception as exc:
+            log.warning("existing catalog %s unreadable: %s", args.existing, exc)
+    cat = catalog(summaries, StaticGTFS.load(args.gtfs), lib.load_targets(args.targets), existing=existing)
     Path(args.out).write_text(json.dumps(cat, separators=(",", ":"), default=str))
     print(json.dumps({"n": cat["n"], "n_reported": cat["n_reported"], "shards": sorted(cat["shards"]), "out": args.out}))
     return 0

@@ -96,18 +96,26 @@ final class Telemetry {
     /// The trip in progress, written every half minute while it lasts and removed when it ends: what survives an app
     /// killed mid-route.
     @ObservationIgnored private let inProgressFile: URL
+    @ObservationIgnored private var uploadingGitHub = false
+    @ObservationIgnored private var githubUploadQueued = false
+    @ObservationIgnored private var uploadingLocal = false
+
+    static let maxObservations = 200
+    static let maxStoredBytes = 4 * 1024 * 1024        // cap observations.json at 4 MB
+    static let retentionSec: Double = 90 * 86400       // prune uploaded observations older than 90 days
+    static let uploadChunkMaxBytes = 500 * 1024        // stay safely under server.py's 1 MB POST /api/telemetry limit
 
     var pendingUpload: Int { observations.filter { $0.uploaded != true }.count }
     var pendingGitHub: Int { observations.filter { $0.uploadedGitHub != true }.count }
     var sensorsAvailable: Bool { MotionSampler.isAvailable }
 
-    /// Whether the rider has ever set the switch themselves (else sharing is on, and the first launch says so).
+    /// Whether the rider has ever set the switch themselves (else sharing is off until they turn it on).
     static var decided: Bool { UserDefaults.standard.object(forKey: Telemetry.optInKey) != nil }
 
     init() {
         let d = UserDefaults.standard
-        // on unless the rider switched it off: the first launch tells them, with the switch to hand
-        let on = d.object(forKey: Telemetry.optInKey) == nil ? true : d.bool(forKey: Telemetry.optInKey)
+        // off unless the rider turns it on (matches README "Off unless the rider turns it on")
+        let on = d.object(forKey: Telemetry.optInKey) == nil ? false : d.bool(forKey: Telemetry.optInKey)
         let id = d.string(forKey: Telemetry.installKey) ?? UUID().uuidString
         d.set(id, forKey: Telemetry.installKey)
         let root = (try? FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)) ?? FileManager.default.temporaryDirectory
@@ -120,6 +128,9 @@ final class Telemetry {
         file = f
         inProgressFile = dir.appendingPathComponent("in-progress.json")
         if let data = try? Data(contentsOf: f), let obs = try? JSONDecoder().decode([TripObservation].self, from: data) { observations = obs }
+        let beforePrune = observations.count
+        pruneObservations()
+        if observations.count != beforePrune { save() }
         recoverInterrupted()
     }
 
@@ -142,8 +153,52 @@ final class Telemetry {
         if let d = try? JSONEncoder().encode(o) { try? d.write(to: inProgressFile, options: .atomic) }
     }
 
+    private func isSafelyUploaded(_ o: TripObservation) -> Bool {
+        TripRepository.configured ? (o.uploadedGitHub == true) : (o.uploaded == true)
+    }
+
+    /// Prune aged uploaded observations and enforce `maxObservations` so `observations.json` stays bounded.
+    private func pruneObservations(now: Double = Date().timeIntervalSince1970) {
+        let cutoff = now - Telemetry.retentionSec
+        observations.removeAll { o in
+            let ts = o.endedTs ?? o.createdTs
+            return isSafelyUploaded(o) && ts < cutoff && (now - ts) > Telemetry.noteAfterSec
+        }
+        while observations.count > Telemetry.maxObservations {
+            if let idx = observations.enumerated()
+                .filter({ isSafelyUploaded($0.element) && (now - ($0.element.endedTs ?? $0.element.createdTs)) > Telemetry.noteAfterSec })
+                .min(by: { $0.element.createdTs < $1.element.createdTs })?.offset {
+                observations.remove(at: idx)
+            } else if let idx = observations.enumerated()
+                .filter({ (now - ($0.element.endedTs ?? $0.element.createdTs)) > Telemetry.noteAfterSec })
+                .min(by: { $0.element.createdTs < $1.element.createdTs })?.offset {
+                observations.remove(at: idx)
+            } else if let idx = observations.indices.min(by: { observations[$0].createdTs < observations[$1].createdTs }) {
+                observations.remove(at: idx)
+            } else {
+                break
+            }
+        }
+    }
+
     private func save() {
-        if let d = try? JSONEncoder().encode(observations) { try? d.write(to: file, options: .atomic) }
+        pruneObservations()
+        let enc = JSONEncoder()
+        guard var d = try? enc.encode(observations) else { return }
+        while d.count > Telemetry.maxStoredBytes && observations.count > 1 {
+            if let idx = observations.enumerated()
+                .filter({ isSafelyUploaded($0.element) })
+                .min(by: { $0.element.createdTs < $1.element.createdTs })?.offset {
+                observations.remove(at: idx)
+            } else if let idx = observations.indices.min(by: { observations[$0].createdTs < observations[$1].createdTs }) {
+                observations.remove(at: idx)
+            } else {
+                break
+            }
+            guard let next = try? enc.encode(observations) else { return }
+            d = next
+        }
+        try? d.write(to: file, options: .atomic)
     }
 
     /// Switching off drops the trip in hand, deletes everything collected and rotates the id.
@@ -268,26 +323,40 @@ final class Telemetry {
 
     /// Every trip not yet in the private data repository, one file each, from any connection: through the relay
     /// when the build names one, else with the rider's own GitHub token; the motion traces waiting on the phone
-    /// follow.
+    /// follow. Guarded against overlapping invocations that would race on GitHub SHAs (409).
     func uploadToGitHub() async {
         guard optIn, TripRepository.configured else { return }
-        let enc = JSONEncoder()
-        enc.outputFormatting = [.sortedKeys, .prettyPrinted]
-        for o in observations where o.uploadedGitHub != true {
-            var copy = o
-            copy.uploaded = nil
-            copy.uploadedGitHub = nil
-            do {
-                try await TripRepository.putTrip(createdTs: o.createdTs, id: o.id, data: try enc.encode(copy), message: "trip: \(o.routeLabel)")
-                if let i = observations.firstIndex(where: { $0.id == o.id }) { observations[i].uploadedGitHub = true }
-                save()
-                TripRepository.noteResult(nil)
-            } catch {
-                TripRepository.noteResult(error)
-                return
-            }
+        if uploadingGitHub {
+            githubUploadQueued = true
+            return
         }
-        await MotionTrace.shared.uploadPending()
+        uploadingGitHub = true
+        defer { uploadingGitHub = false }
+        repeat {
+            githubUploadQueued = false
+            let enc = JSONEncoder()
+            enc.outputFormatting = [.sortedKeys, .prettyPrinted]
+            let pending = observations.filter { $0.uploadedGitHub != true }
+            var failed = false
+            for o in pending {
+                guard optIn else { return }
+                var copy = o
+                copy.uploaded = nil
+                copy.uploadedGitHub = nil
+                do {
+                    try await TripRepository.putTrip(createdTs: o.createdTs, id: o.id, data: try enc.encode(copy), message: "trip: \(o.routeLabel)")
+                    if let i = observations.firstIndex(where: { $0.id == o.id }) { observations[i].uploadedGitHub = true }
+                    save()
+                    TripRepository.noteResult(nil)
+                } catch {
+                    TripRepository.noteResult(error)
+                    failed = true
+                    break
+                }
+            }
+            if !failed { await MotionTrace.shared.uploadPending() }
+            if failed { break }
+        } while githubUploadQueued && optIn && TripRepository.configured
     }
 
     // MARK: - leaving the phone
@@ -306,26 +375,48 @@ final class Telemetry {
         return URL(string: s) ?? api
     }
 
-    /// POSTs the observations not sent yet to the server's /api/telemetry. The published site cannot receive
-    /// them, so with no server they stay on the phone (and can be exported).
+    /// POSTs the observations not sent yet to the server's /api/telemetry in chunks below 500 KB (well under
+    /// server.py's 1 MB limit). The published site cannot receive them, so with no server they stay on the phone.
     func upload(to api: URL?) async {
-        guard let api = api else { return }
+        guard let api = api, !uploadingLocal else { return }
         let pending = observations.filter { $0.uploaded != true }
         guard !pending.isEmpty else { return }
-        do {
-            var req = URLRequest(url: api.appendingPathComponent("api/telemetry"))
-            req.httpMethod = "POST"
-            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            req.httpBody = try JSONEncoder().encode(pending)
-            req.timeoutInterval = 20
-            let (_, resp) = try await URLSession.shared.data(for: req)
-            guard let http = resp as? HTTPURLResponse, http.statusCode == 200 else { throw URLError(.badServerResponse) }
-            let sent = Set(pending.map { $0.id })
-            for i in observations.indices where sent.contains(observations[i].id) { observations[i].uploaded = true }
-            lastUpload = Date(); lastUploadError = nil
-            save()
-        } catch {
-            lastUploadError = "Could not send: \(error.localizedDescription)"
+        uploadingLocal = true
+        defer { uploadingLocal = false }
+        let enc = JSONEncoder()
+        var chunks: [[TripObservation]] = []
+        var cur: [TripObservation] = []
+        var curBytes = 2  // JSON array brackets "[]"
+        for o in pending {
+            guard let itemData = try? enc.encode(o) else { continue }
+            let added = itemData.count + (cur.isEmpty ? 0 : 1)  // comma separator
+            if !cur.isEmpty && curBytes + added > Telemetry.uploadChunkMaxBytes {
+                chunks.append(cur)
+                cur = [o]
+                curBytes = 2 + itemData.count
+            } else {
+                cur.append(o)
+                curBytes += added
+            }
+        }
+        if !cur.isEmpty { chunks.append(cur) }
+        for chunk in chunks {
+            do {
+                var req = URLRequest(url: api.appendingPathComponent("api/telemetry"))
+                req.httpMethod = "POST"
+                req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                req.httpBody = try enc.encode(chunk)
+                req.timeoutInterval = 20
+                let (_, resp) = try await URLSession.shared.data(for: req)
+                guard let http = resp as? HTTPURLResponse, http.statusCode == 200 else { throw URLError(.badServerResponse) }
+                let sent = Set(chunk.map { $0.id })
+                for i in observations.indices where sent.contains(observations[i].id) { observations[i].uploaded = true }
+                lastUpload = Date(); lastUploadError = nil
+                save()
+            } catch {
+                lastUploadError = "Could not send: \(error.localizedDescription)"
+                return
+            }
         }
     }
 

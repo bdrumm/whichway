@@ -36,6 +36,9 @@ test("numerics and formatting as Python has them", () => {
   assert.equal(fmt0(2.5), "2"); assert.equal(fmt0(3.5), "4"); assert.equal(fmt0(2.51), "3"); assert.equal(fmt0(0.4), "0"); assert.equal(fmt0(-1.5), "-2"); assert.equal(pct0(0.345), "34%"); assert.equal(pct0(0.5), "50%");
   assert.equal(isoNewYork(1793451947.815226), "2026-10-31T09:05:47.815226-04:00");
   assert.equal(isoNewYork(1788949200), "2026-09-09T06:20:00-04:00");
+  assert.equal(isoNewYork(1791495854.9999996), "2026-10-08T17:44:15-04:00");
+  assert.equal(isoNewYork(1791431999.9999996), "2026-10-08T00:00:00-04:00");
+  assert.equal(isoNewYork(1791495854.9999994), "2026-10-08T17:44:14.999999-04:00");
   assert.equal(isoNewYork(Date.UTC(2026, 10, 1, 7) / 1000), "2026-11-01T02:00:00-05:00", "after the DST end the offset is -05:00");
   assert.equal(hhmmNY(1793451947), "09:05"); assert.equal(hmNY(1793451947), "9:05"); assert.equal(h12NY(1793451947), "9:05 AM"); assert.equal(h12NY(1793451947 + 12 * 3600), "9:05 PM");
 });

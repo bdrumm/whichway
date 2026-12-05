@@ -13,20 +13,21 @@ export function reportsBase(idx, data) {
   const api = apiBase(idx);
   return api ? `${api}data/reports/` : `${data}reports/`;
 }
-export function catalogUrl(idx) {
+export function catalogUrl(idx, data = null) {
   if (!idx) return null;
   if (idx.stations_catalog) return idx.stations_catalog;
   const api = apiBase(idx);
-  return api ? `${api}data/stations.json` : null;
+  if (api) return `${api}data/stations.json`;
+  return data != null ? `${slash(String(data))}stations.json` : null;
 }
 
 // {kind: "featured", meta, reportUrl} for a target id; {kind: "nightly", stopId, reportUrl, catalogUrl} for a stop id;
 // null for anything else. Nightly reports come from the API when index.json names one, else from the data directory.
 export function resolveStation(idx, id, data) {
   const featured = ((idx && idx.targets) || []).find(t => t.id === id);
-  if (featured) return { kind: "featured", id, meta: featured, reportUrl: `${data}reports/${id}.json`, catalogUrl: catalogUrl(idx) };
+  if (featured) return { kind: "featured", id, meta: featured, reportUrl: `${data}reports/${id}.json`, catalogUrl: catalogUrl(idx, data) };
   if (!STOP_ID.test(id || "")) return null;
-  return { kind: "nightly", id, stopId: id, reportUrl: `${reportsBase(idx, data)}${id}.json`, catalogUrl: catalogUrl(idx) };
+  return { kind: "nightly", id, stopId: id, reportUrl: `${reportsBase(idx, data)}${id}.json`, catalogUrl: catalogUrl(idx, data) };
 }
 
 export const dirText = d => (d === "N" ? "northbound" : "southbound");

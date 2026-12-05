@@ -79,14 +79,17 @@ class DayTable:
     pk: list[str]
     index: list[str] | None
     without_rowid: bool
+    extra_indexes: tuple[tuple[str, list[str]], ...] = ()
 
 
 DAY_TABLES = [
-    DayTable("arrivals_all", "arrivals", ARRIVAL_COLUMNS, ["trip_key", "stop_id"], ["stop_id", "arrival_ts"], True),
-    DayTable("dwells_all", "dwells", DWELL_COLUMNS, ["trip_key", "stop_id"], ["stop_id", "stopped_from_ts"], False),
-    DayTable("eta_samples", "eta_samples", ETA_SAMPLE_COLUMNS, ["trip_key", "stop_id", "at_stop"], None, False),
-    DayTable("segment_runs", "segment_runs", SEGMENT_RUN_COLUMNS, ["trip_key", "to_stop"], None, False),
-    DayTable("snapshots", "snapshots", SNAPSHOT_COLUMNS, ["feed", "fetched_at"], None, False),
+    DayTable("arrivals_all", "arrivals", ARRIVAL_COLUMNS, ["trip_key", "stop_id"], ["stop_id", "arrival_ts"], True,
+             (("route_ix", ["route_id", "direction", "arrival_ts"]),)),
+    DayTable("dwells_all", "dwells", DWELL_COLUMNS, ["trip_key", "stop_id"], ["stop_id", "stopped_from_ts"], True,
+             (("ts_ix", ["stopped_from_ts"]),)),
+    DayTable("eta_samples", "eta_samples", ETA_SAMPLE_COLUMNS, ["trip_key", "stop_id", "at_stop"], None, True),
+    DayTable("segment_runs", "segment_runs", SEGMENT_RUN_COLUMNS, ["trip_key", "to_stop"], None, True),
+    DayTable("snapshots", "snapshots", SNAPSHOT_COLUMNS, ["feed", "fetched_at"], None, True),
 ]
 ALERT_EXTRA = ["active_start_key", "first_seen_ts", "row_hash"]
 ALERT_HASH_FIELDS = ["alert_type", "planned", "cause_category", "created_at", "updated_at", "active_start", "active_end",
@@ -149,6 +152,8 @@ def ddl(t: DayTable, day: str) -> str:
     if t.index:
         # the engine's name (engine/src/d1.js ddl): a different name would give the table a second index
         s += f"CREATE INDEX IF NOT EXISTS {tn}_ix ON {tn} ({', '.join(t.index)});\n"
+    for suffix, idx_cols in t.extra_indexes:
+        s += f"CREATE INDEX IF NOT EXISTS {tn}_{suffix} ON {tn} ({', '.join(idx_cols)});\n"
     return s
 
 

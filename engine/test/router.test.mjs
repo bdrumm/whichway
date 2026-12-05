@@ -139,7 +139,7 @@ test("admin: the key gates everything; compact runs the compactor; the object's 
   assert.ok(lake.objects.has(`arrivals_all/${localDate(doc.polls[0].ts)}.csv.gz`)); assert.ok(lake.objects.has("manifest.json"));
   assert.equal((await db.prepare("SELECT COUNT(*) n FROM dirty_days").first()).n, 0);
   const st = await get(env, "/admin/state", { headers: { "x-admin-key": "s3cret" } });
-  assert.equal(st.status, 200); const body = await st.json(); assert.ok(body.tables.length >= 4); assert.deepEqual(body.outbox, []);
+  assert.equal(st.status, 200); const body = await st.json(); assert.ok(body.tables.length >= 3); assert.ok(!body.tables.some(t => t.startsWith("eta_samples_")), "no eta_samples without stops_of_interest"); assert.deepEqual(body.outbox, []);
   const start = await get(env, "/admin/start", { method: "POST", headers: { "x-admin-key": "s3cret" } });
   assert.equal((await start.json()).started, true);
   assert.equal((await get(env, "/admin/bogus", { method: "POST", headers: { "x-admin-key": "s3cret" } })).status, 404);
@@ -157,4 +157,69 @@ test("the cron starts the alarm and compacts; the default export catches handler
   assert.ok(logs.some(l => l.includes('"cron":"7 * * * *"')));
   const bad = await worker.fetch(new Request("https://engine.test/v1/health"), { ...env, DB: null, POLLER: { get() { throw new Error("boom"); }, idFromName() {} } }, ctx);
   assert.equal(bad.status, 500); assert.equal(bad.headers.get("access-control-allow-origin"), "*");
+});
+
+test("public GET /v1/health does not restart an admin-stopped poller", async () => {
+  const { env, poller } = await setup();
+  await get(env, "/admin/start", { method: "POST", headers: { "x-admin-key": "s3cret" } });
+  assert.ok(poller.state.storage.alarm != null);
+  const stop = await get(env, "/admin/stop", { method: "POST", headers: { "x-admin-key": "s3cret" } });
+  assert.equal(stop.status, 200);
+  assert.equal(poller.state.storage.alarm, null);
+  const h = await get(env, "/v1/health");
+  assert.equal(h.status, 503);
+  assert.equal(poller.state.storage.alarm, null, "public health check must never re-arm a stopped alarm");
+});
+
+test("edge cache keys are normalized on /data/live.json, /data/alerts.json, /api/line/* and /api/station/*", async () => {
+  const { env, poller, db } = await setup();
+  for (const p of doc.polls.slice(0, 4)) await poller.runTick(p.ts);
+  const store = new Map();
+  const seenKeys = [];
+  const prevCaches = globalThis.caches;
+  globalThis.caches = {
+    default: {
+      async match(req) { seenKeys.push(req.url); const v = store.get(req.url); return v ? v.clone() : undefined; },
+      async put(req, resp) { store.set(req.url, resp.clone()); },
+    },
+  };
+  try {
+    const ctx1 = fakeExecutionContext();
+    assert.equal((await handle(new Request("https://engine.test/data/live.json?cb=1&junk=a"), env, ctx1)).status, 200);
+    await ctx1.settle();
+    const ctx2 = fakeExecutionContext();
+    assert.equal((await handle(new Request("https://engine.test/data/live.json?cb=2&other=b"), env, ctx2)).status, 200);
+    await ctx2.settle();
+    assert.deepEqual([...store.keys()], ["https://engine.test/data/live.json"]);
+
+    const ctx3 = fakeExecutionContext();
+    assert.equal((await handle(new Request("https://engine.test/data/alerts.json?evil=1"), env, ctx3)).status, 200);
+    await ctx3.settle();
+    assert.ok(store.has("https://engine.test/data/alerts.json"));
+
+    const queriesBefore = db.log.length;
+    const ctx4 = fakeExecutionContext();
+    assert.equal((await handle(new Request("https://engine.test/api/line/A_N?minutes=60&bust=1"), env, ctx4)).status, 200);
+    await ctx4.settle();
+    const queriesAfterFirst = db.log.length;
+    assert.ok(queriesAfterFirst > queriesBefore);
+    const ctx5 = fakeExecutionContext();
+    assert.equal((await handle(new Request("https://engine.test/api/line/A_N?bust=2&foo=bar"), env, ctx5)).status, 200);
+    await ctx5.settle();
+    assert.equal(db.log.length, queriesAfterFirst, "cache hit with stripped junk params avoids a second D1 scan");
+    assert.ok(store.has("https://engine.test/api/line/A_N?minutes=60"));
+
+    const ctx6 = fakeExecutionContext();
+    assert.equal((await handle(new Request("https://engine.test/api/station/A31N?hours=2&bust=xyz"), env, ctx6)).status, 200);
+    await ctx6.settle();
+    const queriesAfterStation = db.log.length;
+    const ctx7 = fakeExecutionContext();
+    assert.equal((await handle(new Request("https://engine.test/api/station/A31N?other=999"), env, ctx7)).status, 200);
+    await ctx7.settle();
+    assert.equal(db.log.length, queriesAfterStation, "station API cache key strips unknown query params");
+    assert.ok(store.has("https://engine.test/api/station/A31N?hours=2"));
+  } finally {
+    if (prevCaches === undefined) delete globalThis.caches;
+    else globalThis.caches = prevCaches;
+  }
 });

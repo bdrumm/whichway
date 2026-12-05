@@ -8,11 +8,11 @@ import { localDate, dayBounds } from "./nydate.js";
 /** The day-partitioned kinds: their columns, the column that picks the day, the dedupe key (= primary key),
  *  the secondary index, and the R2 file prefix the compactor writes. */
 export const DAY_TABLES = {
-  arrivals:     { columns: ARRIVAL_COLUMNS,     ts: "arrival_ts",      key: ["trip_key", "stop_id"],            index: ["stop_id", "arrival_ts"],      file: "arrivals_all" },
-  dwells:       { columns: DWELL_COLUMNS,       ts: "stopped_from_ts", key: ["trip_key", "stop_id"],            index: ["stop_id", "stopped_from_ts"], file: "dwells_all" },
-  eta_samples:  { columns: ETA_SAMPLE_COLUMNS,  ts: "at_ts",           key: ["trip_key", "stop_id", "at_stop"], index: null,                           file: "eta_samples" },
-  segment_runs: { columns: SEGMENT_RUN_COLUMNS, ts: "depart_ts",       key: ["trip_key", "to_stop"],            index: null,                           file: "segment_runs" },
-  snapshots:    { columns: SNAPSHOT_COLUMNS,    ts: "fetched_at",      key: ["feed", "fetched_at"],             index: null,                           file: "snapshots" },
+  arrivals:     { columns: ARRIVAL_COLUMNS,     ts: "arrival_ts",      key: ["trip_key", "stop_id"],            index: ["stop_id", "arrival_ts"],      extraIndexes: [["route_ix", ["route_id", "direction", "arrival_ts"]]], file: "arrivals_all" },
+  dwells:       { columns: DWELL_COLUMNS,       ts: "stopped_from_ts", key: ["trip_key", "stop_id"],            index: ["stop_id", "stopped_from_ts"], extraIndexes: [["ts_ix", ["stopped_from_ts"]]], file: "dwells_all" },
+  eta_samples:  { columns: ETA_SAMPLE_COLUMNS,  ts: "at_ts",           key: ["trip_key", "stop_id", "at_stop"], index: null,                           extraIndexes: [], file: "eta_samples" },
+  segment_runs: { columns: SEGMENT_RUN_COLUMNS, ts: "depart_ts",       key: ["trip_key", "to_stop"],            index: null,                           extraIndexes: [], file: "segment_runs" },
+  snapshots:    { columns: SNAPSHOT_COLUMNS,    ts: "fetched_at",      key: ["feed", "fetched_at"],             index: null,                           extraIndexes: [], file: "snapshots" },
 };
 export const DAY_TABLE_KINDS = Object.keys(DAY_TABLES);
 
@@ -54,6 +54,7 @@ export function ddl(kind, day) {
   const cols = tableColumns(kind).map(c => `${c} ${sqlType(c)}${t.key.includes(c) ? " NOT NULL" : ""}`);
   const out = [`CREATE TABLE IF NOT EXISTS ${name} (${cols.join(", ")}, PRIMARY KEY (${t.key.join(", ")}) ON CONFLICT REPLACE) WITHOUT ROWID`];
   if (t.index) out.push(`CREATE INDEX IF NOT EXISTS ${name}_ix ON ${name} (${t.index.join(", ")})`);
+  for (const [suffix, idxCols] of t.extraIndexes || []) out.push(`CREATE INDEX IF NOT EXISTS ${name}_${suffix} ON ${name} (${idxCols.join(", ")})`);
   return out;
 }
 

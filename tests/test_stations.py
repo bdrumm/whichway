@@ -122,7 +122,18 @@ def test_shard_store_and_coverage(static, corridor, tmp_path):
     assert info["alerts"] > 0 and len(info["arrivals_per_day"]) in (DAYS, DAYS + 1), "late trips spill past midnight into a tenth file"
     assert all(n < stations.FULL_DAY_ROWS for n in info["arrivals_per_day"].values())
     assert stations.coverage_intervals(corridor["data_dir"], info["arrivals_per_day"]) == [], "no full day, no runs: a continuous collector"
-    assert stations.coverage_intervals(corridor["data_dir"], info["arrivals_per_day"], full_day_rows=1)[0][1] - stations.coverage_intervals(corridor["data_dir"], info["arrivals_per_day"], full_day_rows=1)[0][0] == 86400
+    merged_days = stations.coverage_intervals(corridor["data_dir"], info["arrivals_per_day"], full_day_rows=1)
+    assert len(merged_days) == 1 and merged_days[0][1] - merged_days[0][0] == len(info["arrivals_per_day"]) * 86400
+    one_day = stations.coverage_intervals(corridor["data_dir"], {next(iter(info["arrivals_per_day"])): 1}, full_day_rows=1)
+    assert len(one_day) == 1 and one_day[0][1] - one_day[0][0] == 86400
+    # overlapping per-feed intervals in runs.json merge into one disjoint span
+    runs_dir = tmp_path / "runs_overlap"
+    runs_dir.mkdir()
+    base_ts = 1_757_400_000.0
+    (runs_dir / "runs.json").write_text(json.dumps([
+        {"kind": "collect", "per_feed": [{"feed": f"f{i}", "first_ts": base_ts + i, "last_ts": base_ts + 600.0} for i in range(8)]}
+    ]))
+    assert stations.coverage_intervals(runs_dir, {}) == [(base_ts, base_ts + 600.0)]
     store.close()
 
 
@@ -193,6 +204,31 @@ def test_catalog_cli(static, mini_gtfs_dir, corridor, shard_run, tmp_path):
     assert cat["n"] == 28 and len(cat["stations"]) == 28 and any(s["featured"] == "hunter-n" for s in cat["stations"])
 
 
+def test_catalog_merges_existing_on_single_shard_dispatch(static, mini_gtfs_dir, corridor, shard_run, tmp_path):
+    """Folding a single-shard summary preserves other shards from --existing instead of wiping them to 'missing'."""
+    prev = stations.catalog([shard_run["summary"]], static, TARGETS, now=corridor["now"], service_date=corridor["service_date"])
+    prev_path = tmp_path / "prev_stations.json"
+    prev_path.write_text(json.dumps(prev))
+    # Simulate a single-shard workflow_dispatch for shard 'bdfm' (which does not include the '456' platforms)
+    bdfm_summary = {"shard": "bdfm", "generated_at": (corridor["now"] + timedelta(hours=1)).isoformat(),
+                    "service_date": corridor["service_date"].isoformat(), "n_platforms": 0, "n_ok": 0,
+                    "seconds": 1.0, "seconds_per_platform": 0.0, "platforms": []}
+    bdfm_path = tmp_path / "summary_bdfm.json"
+    bdfm_path.write_text(json.dumps(bdfm_summary))
+    out_path = tmp_path / "merged_stations.json"
+    rc = stations.main(["catalog", "--summaries", str(bdfm_path), "--existing", str(prev_path),
+                        "--gtfs", str(mini_gtfs_dir), "--out", str(out_path)])
+    assert rc == 0
+    merged = json.loads(out_path.read_text())
+    assert set(merged["shards"]) == {"456", "bdfm"}
+    assert merged["n_reported"] == prev["n_reported"] > 0
+    by_id = {s["stop_id"]: s for s in merged["stations"]}
+    prev_by_id = {s["stop_id"]: s for s in prev["stations"]}
+    for sid in PLATFORMS[:6]:
+        assert by_id[sid]["status"] == prev_by_id[sid]["status"]
+        assert by_id[sid]["verdict"] == prev_by_id[sid]["verdict"]
+
+
 def test_ridership_profiles_by_complex():
     from pipeline.context import ridership_profiles_by_complex
     ts = pd.date_range("2026-09-07", periods=24 * 14, freq="h")   # two weeks from a Monday
@@ -238,7 +274,7 @@ def test_js_station_resolver(tmp_path):
     n = res["nightly"]
     assert n["kind"] == "nightly" and n["reportUrl"] == "https://api.example/data/reports/631S.json" and n["catalogUrl"] == "https://api.example/data/stations.json"
     assert res["bad"] is None and res["lower"] is None and res["re"] is True
-    assert res["noApi"]["reportUrl"] == "data/reports/L08N.json" and res["noApi"]["catalogUrl"] is None
+    assert res["noApi"]["reportUrl"] == "data/reports/L08N.json" and res["noApi"]["catalogUrl"] == "data/stations.json"
     # only the origin known: the Worker's layout (client_export.api_endpoints puts reports under data/)
     assert res["noCat"]["reportUrl"] == "https://api.example/data/reports/L08N.json" and res["noCat"]["catalogUrl"] == "https://api.example/data/stations.json"
     m = res["meta"]

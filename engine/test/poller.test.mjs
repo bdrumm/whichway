@@ -8,8 +8,8 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { FakeD1, FakeR2, FakeStorage, FakeState, fakeFetch } from "./fakes.mjs";
 import { replay, dedupeLast } from "./replay.mjs";
-import { Poller, putChunked, getChunked, SITE_REFRESH_SEC } from "../src/poller.js";
-import { ensureGlobal, dayRows, listDayTables, DAY_TABLES } from "../src/d1.js";
+import { Poller, putChunked, getChunked, SITE_REFRESH_SEC, SITE_RETRY_BASE_SEC, CHUNK_BYTES, OUTBOX_MAX_ATTEMPTS } from "../src/poller.js";
+import { ensureGlobal, dayRows, listDayTables, DAY_TABLES, RowBatch } from "../src/d1.js";
 import { FEED_KEYS, feedUrl, alertsUrl } from "../src/config.js";
 import { localDate } from "../src/nydate.js";
 
@@ -212,4 +212,128 @@ test("chunked storage: a value larger than a chunk round-trips and shrinking fre
   const n2 = await putChunked(s, "x", new Uint8Array(10), n);
   assert.equal(n2, 1); assert.equal(s.map.size, 2);
   assert.equal(await getChunked(s, "nope"), null);
+});
+
+test("sampleStops defaults to an empty Set when config/stops_of_interest.json is absent", async () => {
+  const db = new FakeD1(); await ensureGlobal(db);
+  const lake = new FakeR2(); // no config/stops_of_interest.json
+  const env = { DB: db, LAKE: lake, SITE_BASE, FETCH_IMPL: feedsFetch() };
+  const p = new Poller(new FakeState(), env);
+  for (const poll of doc.polls) await p.runTick(poll.ts);
+  assert.equal(p.trackers.get(FEED).at.sampleStops.size, 0);
+  assert.deepEqual(await tableRows(db, "eta_samples"), [], "zero eta_samples emitted without stops_of_interest");
+});
+
+test("loadSite failure does not pin loaded_ts for an hour; exponential backoff retries and recovers", async () => {
+  const db = new FakeD1(); await ensureGlobal(db);
+  const lake = new FakeR2();
+  let failSchedule = true;
+  const baseFetch = feedsFetch();
+  const wrapped = async (url, init) => {
+    if (url === `${SITE_BASE}/client_schedule.json` && failSchedule) return new Response("unavailable", { status: 503 });
+    return baseFetch(url, init);
+  };
+  const env = { DB: db, LAKE: lake, SITE_BASE, FETCH_IMPL: wrapped };
+  const p = new Poller(new FakeState(), env);
+  const t0 = doc.polls[0].ts;
+  await p.runTick(t0);
+  assert.equal(p.site.loaded_ts, null, "loaded_ts stays null when client_schedule.json fails");
+  assert.equal(p.site.fail_count, 1);
+  assert.equal(p.site.next_refresh_ts, t0 + SITE_RETRY_BASE_SEC);
+  assert.equal(p.docs.live, null);
+  // 15s later: backoff has not elapsed yet
+  await p.runTick(t0 + 15);
+  assert.equal(p.site.fail_count, 1);
+  // 30s later: retries and fails -> doubles backoff to 60s
+  await p.runTick(t0 + 30);
+  assert.equal(p.site.fail_count, 2);
+  assert.equal(p.site.next_refresh_ts, t0 + 30 + 2 * SITE_RETRY_BASE_SEC);
+  // now schedule comes back at t0 + 90 -> recovers immediately, sets loaded_ts and builds live.json
+  failSchedule = false;
+  await p.runTick(t0 + 90);
+  assert.equal(p.site.loaded_ts, t0 + 90);
+  assert.equal(p.site.fail_count, 0);
+  assert.equal(p.site.next_refresh_ts, t0 + 90 + SITE_REFRESH_SEC);
+  assert.ok(p.docs.live, "live.json recovers without waiting 3600s");
+});
+
+test("re-entrancy mutex prevents concurrent runTick and flush from interleaving", async () => {
+  const env = await freshEnv();
+  let releaseFetch;
+  const gate = new Promise(r => { releaseFetch = r; });
+  const baseFetch = env.FETCH_IMPL;
+  let calls = 0;
+  env.FETCH_IMPL = async (url, init) => {
+    if (url === feedUrl(FEED)) { calls += 1; if (calls === 1) await gate; }
+    return baseFetch(url, init);
+  };
+  const p = new Poller(new FakeState(), env);
+  const t1 = p.runTick(doc.polls[0].ts);
+  const t2 = p.runTick(doc.polls[1].ts); // coalesces onto in-flight tick
+  let flushStarted = false;
+  const origFlush = p._flush.bind(p);
+  p._flush = async (now) => { flushStarted = true; return origFlush(now); };
+  const f1 = p.flush(doc.polls[0].ts + 60);
+  await new Promise(r => setTimeout(r, 10));
+  assert.equal(flushStarted, false, "flush must wait while runTick is in flight");
+  releaseFetch();
+  const [r1, r2] = await Promise.all([t1, t2]);
+  await f1;
+  assert.equal(r1.n, 1);
+  assert.equal(r2.n, 1, "overlapping runTick coalesced cleanly");
+  assert.equal(flushStarted, true, "flush ran once tick completed");
+  assert.equal(p._tickInFlight, null);
+  assert.equal(p._flushInFlight, null);
+});
+
+test("oversized outbox payload chunks below CHUNK_BYTES and poison outbox entries are isolated", async () => {
+  const env = await freshEnv();
+  const state = new FakeState();
+  const p = new Poller(state, env);
+  await p.restored;
+  // 1) Oversized outbox payload (> CHUNK_BYTES even after gzip) chunks safely
+  const bigBatch = new RowBatch();
+  const rows = [];
+  for (let i = 0; i < 1800; i++) {
+    rows.push({
+      trip_key: `20261008|${i.toString(36)}_${((i * 2654435761) >>> 0).toString(16)}..N`,
+      trip_id: `${i}_${Math.sin(i * 12345.6789).toString(36)}`,
+      route_id: "A", start_date: "20261008", direction: "N", stop_id: `A${String(i % 90).padStart(2, "0")}N`,
+      arrival_ts: doc.polls[0].ts + i, departure_ts: doc.polls[0].ts + i + 20, source: "rt_dropoff",
+      first_seen_ts: doc.polls[0].ts - 300, last_seen_ts: doc.polls[0].ts, first_pred_ts: doc.polls[0].ts + i,
+      n_predictions: 5, pred_drift_sec: i * 0.12345, confidence: 1,
+      train_id: `TR_${i}_${((i * 1103515245 + 12345) >>> 0).toString(36)}_${((i * 2246822519) >>> 0).toString(36)}`,
+      sched_track: `T${i % 7}`, actual_track: `T${(i + 1) % 7}`,
+    });
+  }
+  bigBatch.add("arrivals", rows, "ace");
+  await p.pushOutbox(bigBatch, doc.polls[0].ts);
+  for (const [k, v] of state.storage.map) {
+    if (v instanceof Uint8Array) assert.ok(v.length <= CHUNK_BYTES, `${k} exceeds CHUNK_BYTES (${v.length})`);
+  }
+  const loaded = await p.loadOutbox();
+  assert.equal(loaded.length, 1);
+  assert.equal(loaded[0].batch.n, rows.length);
+  await p.deleteOutboxKeys([loaded[0].key]);
+  assert.equal([...state.storage.map.keys()].filter(k => k.startsWith("outbox")).length, 0, "deleting outbox entry cleans chunks too");
+
+  // 2) Poison outbox batch does not block healthy ticks or healthy outbox batches
+  const poison = new RowBatch();
+  poison.add("arrivals", [{ trip_key: null, stop_id: null, arrival_ts: doc.polls[0].ts }], "ace"); // NOT NULL PK violation
+  await p.pushOutbox(poison, doc.polls[0].ts - 10);
+  const healthy = new RowBatch();
+  healthy.add("snapshots", [{ feed: "ace", fetched_at: doc.polls[0].ts - 5, feed_ts: doc.polls[0].ts - 5, n_trip_updates: 1, n_vehicles: 1, n_arrivals_emitted: 0 }]);
+  await p.pushOutbox(healthy, doc.polls[0].ts - 5);
+  // First tick: combined fails -> current tick succeeds, healthy outbox drains, poison attempts=1
+  await p.runTick(doc.polls[0].ts);
+  assert.equal((await env.DB.prepare("SELECT COUNT(*) n FROM polls").first()).n, 1, "healthy current tick persisted despite poison outbox");
+  const snaps = await tableRows(env.DB, "snapshots");
+  assert.ok(snaps.some(s => s.fetched_at === doc.polls[0].ts - 5), "healthy sibling outbox entry drained");
+  assert.equal(p.tick.d1.outbox, 1, "only poison entry remains after attempt 1");
+  // Next tick: poison fails attempt 2 (>= OUTBOX_MAX_ATTEMPTS) and is evicted
+  await p.runTick(doc.polls[1].ts);
+  assert.equal(OUTBOX_MAX_ATTEMPTS, 2);
+  assert.equal(p.tick.d1.outbox, 0, "poison entry evicted after max attempts");
+  assert.equal((await env.DB.prepare("SELECT COUNT(*) n FROM polls").first()).n, 2);
+  assert.ok(p.tick.errors.some(e => e.msg.includes("outbox-poison")));
 });

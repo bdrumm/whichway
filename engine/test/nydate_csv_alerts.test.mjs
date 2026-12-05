@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { localDate, dayBounds, serviceDay, nextDay, localHour } from "../src/nydate.js";
+import { localDate, dayBounds, serviceDay, nextDay, localHour, isoLocal } from "../src/nydate.js";
 import { toCsv, fromCsv, typedRows, formatCell, gzipText, gunzipText } from "../src/csv.js";
 import { alertsFrame, classifyCause, alertKind, AlertBook, alertKey } from "../src/alerts.js";
 import { ARRIVAL_COLUMNS } from "../src/config.js";
@@ -20,6 +20,10 @@ test("New York dates across both 2026 DST edges, with day bounds and the service
   assert.equal(serviceDay(s + 2 * 3600), "2026-10-31", "02:00 still belongs to yesterday's service");
   assert.equal(serviceDay(s + 3 * 3600), "2026-11-01");
   assert.equal(localHour(1791495854), 17);
+  // fractional-second rounding overflow carries cleanly into whole seconds (even across midnight)
+  assert.equal(isoLocal(1791495854.9996), "2026-10-08T17:44:15.000-04:00");
+  assert.equal(isoLocal(1791431999.9996), "2026-10-08T00:00:00.000-04:00");
+  assert.equal(isoLocal(1791495854.9994), "2026-10-08T17:44:14.999-04:00");
 });
 
 test("CSV matches pandas' conventions and round-trips through gzip", async () => {

@@ -13,6 +13,10 @@ on:
       script:
         description: "Optional python snippet run after the probes (has requests, pandas)"
         default: ""
+
+permissions:
+  contents: read
+
 jobs:
   probe:
     runs-on: ubuntu-latest

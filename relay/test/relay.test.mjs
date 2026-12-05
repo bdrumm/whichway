@@ -37,12 +37,17 @@ function post(path, body, headers = {}) {
     headers: { "content-type": "application/json", "content-length": String(text.length), "x-whichway-key": "k-secret", "x-whichway-install": "45359D5A-0878-4C73-B233-8DE8EE1DE67B", ...headers } });
 }
 
-test("paths follow the app's own layout, by the New York date", () => {
+test("paths follow the app's own layout, by the New York date", async () => {
   assert.equal(tripPath(1791495854.0029, "CF455EDA"), "trips/2026/10/08/1791495854-CF455EDA.json");
   assert.equal(tripPath(1791475200, "X"), "trips/2026/10/08/1791475200-X.json"); // 16:00 UTC = 12:00 New York
   assert.equal(tripPath(1791432000, "X"), "trips/2026/10/08/1791432000-X.json"); // 04:00 UTC = 00:00 New York, Oct 8
   assert.equal(tripPath(1791431999, "X"), "trips/2026/10/07/1791431999-X.json"); // a second before: still Oct 7 in New York
-  assert.equal(tracePath(1791495853.97), "traces/trace-1791495853.json");
+  assert.equal(await tracePath(1791495853.97), "traces/trace-1791495853.json");
+  const pA = await tracePath(1791495853.97, "install-a");
+  const pB = await tracePath(1791495853.97, "install-b");
+  assert.match(pA, /^traces\/trace-1791495853-[0-9a-f]{12}\.json$/);
+  assert.notEqual(pA, pB, "different installs at the same second get distinct paths");
+  assert.equal(pA, await tracePath(1791495853.97, "install-a"), "same install stays deterministic for idempotency");
 });
 
 test("a trip is written once and the same trip again is left alone", async () => {
@@ -64,11 +69,22 @@ test("a trip is written once and the same trip again is left alone", async () =>
   assert.match(Buffer.from(gh.files[Object.keys(gh.files)[0]], "base64").toString(), /alighted/);
 });
 
-test("a trace goes under traces/ by its start", async () => {
+test("a trace goes under traces/ by its start with install/id hash to prevent same-second collisions", async () => {
   const gh = fakeGitHub();
-  const r = await handleRequest(post("/v1/traces", { startTs: 1791495853.97, origin: "A31", dest: "F23", columns: ["ts", "stepEnergy", "pushG", "shakeG"], seconds: [[1791495854, 0, 0.1, 0.03]] }), env, { fetch: gh.fetch, now: () => NOW });
-  assert.equal(r.status, 201);
-  assert.equal((await r.json()).path, "traces/trace-1791495853.json");
+  const body = { startTs: 1791495853.97, origin: "A31", dest: "F23", columns: ["ts", "stepEnergy", "pushG", "shakeG"], seconds: [[1791495854, 0, 0.1, 0.03]] };
+  const installA = "45359D5A-0878-4C73-B233-8DE8EE1DE67B";
+  const installB = "11111111-2222-3333-4444-555555555555";
+  const r1 = await handleRequest(post("/v1/traces", body, { "x-whichway-install": installA }), env, { fetch: gh.fetch, now: () => NOW });
+  assert.equal(r1.status, 201);
+  const path1 = (await r1.json()).path;
+  assert.equal(path1, await tracePath(1791495853.97, installA));
+  // second phone in the same second gets a distinct file, no collision
+  const r2 = await handleRequest(post("/v1/traces", body, { "x-whichway-install": installB }), env, { fetch: gh.fetch, now: () => NOW });
+  assert.equal(r2.status, 201);
+  const path2 = (await r2.json()).path;
+  assert.equal(path2, await tracePath(1791495853.97, installB));
+  assert.notEqual(path1, path2);
+  assert.equal(Object.keys(gh.files).length, 2);
 });
 
 test("the wrong key, a bad body, a missing install id and an oversize body are refused before GitHub is touched", async () => {
@@ -113,4 +129,36 @@ test("GitHub refusing the write is reported, not hidden", async () => {
   const r = await handleRequest(post("/v1/trips", trip()), env, { fetch, now: () => NOW });
   assert.equal(r.status, 502);
   assert.match((await r.json()).error, /GitHub write 401: Bad credentials/);
+});
+
+test("health ?probe=1 requires X-WhichWay-Key and honors IP rate limits before touching GitHub", async () => {
+  let ghCalls = 0;
+  const probeFetch = async () => {
+    ghCalls += 1;
+    return new Response(JSON.stringify({ permissions: { push: true } }), { status: 200, headers: { "x-oauth-scopes": "repo" } });
+  };
+  // unauthenticated probe is refused without calling GitHub
+  const r401 = await handleRequest(new Request("https://relay.test/v1/health?probe=1"), env, { fetch: probeFetch, now: () => NOW });
+  assert.equal(r401.status, 401);
+  assert.equal(ghCalls, 0);
+  // wrong key is also refused
+  const rWrong = await handleRequest(new Request("https://relay.test/v1/health?probe=1", { headers: { "x-whichway-key": "wrong" } }), env, { fetch: probeFetch, now: () => NOW });
+  assert.equal(rWrong.status, 401);
+  assert.equal(ghCalls, 0);
+  // authenticated probe succeeds
+  const rOk = await handleRequest(new Request("https://relay.test/v1/health?probe=1", { headers: { "x-whichway-key": "k-secret" } }), env, { fetch: probeFetch, now: () => NOW });
+  assert.equal(rOk.status, 200);
+  const body = await rOk.json();
+  assert.equal(body.repoStatus, 200);
+  assert.equal(body.repoVisible, true);
+  assert.equal(body.canPush, true);
+  assert.equal(ghCalls, 1);
+  // rate-limited probe is refused before calling GitHub
+  const r429 = await handleRequest(
+    new Request("https://relay.test/v1/health?probe=1", { headers: { "x-whichway-key": "k-secret" } }),
+    { ...env, RATE_IP: { limit: async () => ({ success: false }) } },
+    { fetch: probeFetch, now: () => NOW }
+  );
+  assert.equal(r429.status, 429);
+  assert.equal(ghCalls, 1);
 });

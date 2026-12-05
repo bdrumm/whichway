@@ -102,4 +102,18 @@ test("DDL is valid for every kind", async () => {
   const db = new FakeD1();
   for (const kind of ["arrivals", "dwells", "eta_samples", "segment_runs", "snapshots"]) for (const s of ddl(kind, "2026-01-02")) await db.prepare(s).run();
   assert.equal(db.tables().length, 5);
+  const idxNames = db.db.prepare("SELECT name FROM sqlite_master WHERE type='index'").all().map(r => r.name);
+  assert.ok(idxNames.includes("arrivals_2026_01_02_ix"));
+  assert.ok(idxNames.includes("arrivals_2026_01_02_route_ix"));
+  assert.ok(idxNames.includes("dwells_2026_01_02_ix"));
+  assert.ok(idxNames.includes("dwells_2026_01_02_ts_ix"));
+  // EXPLAIN QUERY PLAN confirms /api/line/ and restoreHolds avoid full-table scans
+  const linePlan = db.db.prepare(
+    "EXPLAIN QUERY PLAN SELECT trip_key, stop_id, arrival_ts, departure_ts, train_id FROM arrivals_2026_01_02 WHERE arrival_ts >= ?1 AND arrival_ts < ?2 AND route_id = ?3 AND direction = ?4 ORDER BY arrival_ts"
+  ).all(100, 200, "A", "N").map(r => r.detail).join(" | ");
+  assert.match(linePlan, /USING (COVERING )?INDEX arrivals_2026_01_02_route_ix/);
+  const holdsPlan = db.db.prepare(
+    "EXPLAIN QUERY PLAN SELECT trip_key, route_id, direction, stop_id, stopped_from_ts, stopped_to_ts, dwell_sec, polls FROM dwells_2026_01_02 WHERE dwell_sec >= ?1 AND stopped_from_ts >= ?2"
+  ).all(150, 100).map(r => r.detail).join(" | ");
+  assert.match(holdsPlan, /USING (COVERING )?INDEX dwells_2026_01_02_ts_ix/);
 });

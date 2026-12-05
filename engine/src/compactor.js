@@ -151,13 +151,17 @@ export async function compact(env, { now = Date.now() / 1000, maxPairs = MAX_PAI
   let pairs = planPairs({ dirty, tables, manifest, now, maxPairs });
   if (only) pairs = [{ kind: only[0], day: only[1], final: isFinalDue(only[1], now), reason: "forced", last_ts: null }];
   const summary = { ts: now, pairs: [], written: {}, dropped: [], errors: [], stops_of_interest: stops ? stops.size : null };
+  const postManifestStmts = [];
   for (const p of pairs) {
     const t1 = Date.now();
     try {
       let files;
       if (p.kind === "alerts") files = await compactAlerts(db, lake, p.day, { final: p.final, now });
       else {
-        if (!existing.has(dayTableName(p.kind, p.day))) { await db.prepare("DELETE FROM dirty_days WHERE tbl = ?1 AND day = ?2").bind(p.kind, p.day).run(); continue; }
+        if (!existing.has(dayTableName(p.kind, p.day))) {
+          postManifestStmts.push(db.prepare("DELETE FROM dirty_days WHERE tbl = ?1 AND day = ?2").bind(p.kind, p.day));
+          continue;
+        }
         files = await compactTable(db, lake, p.kind, p.day, { stops, final: p.final, now });
       }
       const ms = Date.now() - t1;
@@ -166,10 +170,8 @@ export async function compact(env, { now = Date.now() / 1000, maxPairs = MAX_PAI
         (summary.written[f.prefix] || (summary.written[f.prefix] = {}))[p.day] = f.rows;
       }
       const main = files[0];
-      const stmts = [db.prepare("INSERT INTO compactions (ts, tbl, day, rows, bytes, ms, final) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)").bind(now, p.kind, p.day, main.rows, main.bytes, ms, p.final ? 1 : 0)];
-      if (p.last_ts != null) stmts.push(db.prepare("DELETE FROM dirty_days WHERE tbl = ?1 AND day = ?2 AND last_ts <= ?3").bind(p.kind, p.day, p.last_ts));
-      else stmts.push(db.prepare("DELETE FROM dirty_days WHERE tbl = ?1 AND day = ?2 AND last_ts <= ?3").bind(p.kind, p.day, now));
-      await db.batch(stmts);
+      postManifestStmts.push(db.prepare("INSERT INTO compactions (ts, tbl, day, rows, bytes, ms, final) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)").bind(now, p.kind, p.day, main.rows, main.bytes, ms, p.final ? 1 : 0));
+      postManifestStmts.push(db.prepare("DELETE FROM dirty_days WHERE tbl = ?1 AND day = ?2 AND last_ts <= ?3").bind(p.kind, p.day, p.last_ts != null ? p.last_ts : now));
       summary.pairs.push({ ...p, rows: main.rows, bytes: main.bytes, ms, files: files.map(f => f.key) });
       say(`compacted ${p.kind} ${p.day}: ${main.rows} rows, ${main.bytes} bytes, final=${p.final}`);
     } catch (e) {
@@ -180,13 +182,22 @@ export async function compact(env, { now = Date.now() / 1000, maxPairs = MAX_PAI
   // the run record, as pipeline/collect.py append_run wrote it; per_feed from the snapshots since the last run
   const since = manifest.last_run_ts || dayBounds(localDate(now))[0];   // the first run: since midnight
   const runs = (await readJson(lake, "runs.json")) || [];
-  const record = { ts: now, iso: isoLocal(now), kind: "collect", source: "engine", polls: null, errors: summary.errors.length,
-                   per_feed: await perFeed(db, now, since), written: summary.written, pairs: summary.pairs.length, duration_sec: Math.round((Date.now() - t0) / 1000) };
-  record.polls = record.per_feed.reduce((n, f) => Math.max(n, f.polls), 0);
+  const pf = await perFeed(db, now, since);
+  const record = {
+    ts: now, iso: isoLocal(now), kind: "collect", source: "engine",
+    feeds: pf.map(f => f.feed),
+    polls: pf.reduce((n, f) => Math.max(n, f.polls), 0),
+    arrivals: pf.reduce((n, f) => n + (Number(f.arrivals) || 0), 0),
+    errors: summary.errors.length,
+    per_feed: pf, written: summary.written, pairs: summary.pairs.length,
+    duration_sec: Math.round((Date.now() - t0) / 1000),
+  };
   runs.push(record);
   await lake.put("runs.json", JSON.stringify(runs.slice(-RUNS_KEEP)), { httpMetadata: { contentType: "application/json" } });
   manifest.updated_ts = now; manifest.last_run_ts = now;
   await lake.put("manifest.json", JSON.stringify(manifest), { httpMetadata: { contentType: "application/json" } });
+  // Only clear dirty_days and record compactions after manifest.json has been persisted cleanly in R2.
+  if (postManifestStmts.length) await db.batch(postManifestStmts);
   // retention: day tables past the window whose rows are already in R2 (not dirty)
   const stillDirty = new Set((await dirtyDays(db)).map(d => `${d.tbl}|${d.day}`));
   summary.dropped = await dropOldTables(db, retentionDays, localDate(now), t => stillDirty.has(`${t.kind}|${t.day}`));

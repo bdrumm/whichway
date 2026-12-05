@@ -40,7 +40,7 @@ bucket_name = "whichway-lake"
 # hourly compaction at :07; the final pass for yesterday at 05:12 New York (09:12 UTC in summer, 10:12 in winter —
 # the compactor itself decides which of the two is the 05:12 one)
 [triggers]
-crons = ["7 * * * *", "12 9 * * *", "12 10 * * *"]
+crons = ["7 * * * *", "12 9,10 * * *"]
 
 [observability]
 enabled = true

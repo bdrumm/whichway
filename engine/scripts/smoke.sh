@@ -5,9 +5,9 @@ set -euo pipefail
 BASE="${BASE:-http://localhost:8787}"
 ADMIN_KEY="${ADMIN_KEY:-}"
 pass=0; fail=0
-check() {  # check <label> <path> <expected-status-regex> [grep-in-body]
-  local label="$1" path="$2" want="$3" body="${4:-}"
-  local out; out=$(curl -sS -o /tmp/smoke.body -w '%{http_code} %{content_type}' "$BASE$path" || echo "000")
+check() {  # check <label> <path> <expected-status-regex> [grep-in-body] [method]
+  local label="$1" path="$2" want="$3" body="${4:-}" method="${5:-GET}"
+  local out; out=$(curl -sS -X "$method" -o /tmp/smoke.body -w '%{http_code} %{content_type}' "$BASE$path" || echo "000")
   local code="${out%% *}"
   if [[ "$code" =~ ^($want)$ ]] && { [[ -z "$body" ]] || grep -q -- "$body" /tmp/smoke.body; }; then
     echo "ok   $label  ($out)"; pass=$((pass+1))
@@ -17,7 +17,7 @@ check() {  # check <label> <path> <expected-status-regex> [grep-in-body]
 }
 check "index" "/" "200" "whichway-engine"
 check "health" "/v1/health" "200|503" '"tick"'
-check "cors preflight" "/data/live.json" "204" <<< "" || true
+check "cors preflight" "/data/live.json" "204" "" "OPTIONS"
 if [[ -n "$ADMIN_KEY" ]]; then
   echo "-- admin: start + tick"
   curl -sS -X POST -H "x-admin-key: $ADMIN_KEY" "$BASE/admin/start" | head -c 200; echo

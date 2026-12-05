@@ -4,7 +4,7 @@ name: stations
 # (stations.json) the site's "Every platform" picker reads. docs/stations.md has the knobs and the budget.
 on:
   schedule:
-    - cron: "25 7 * * *"          # 03:25 New York in summer, 02:25 in winter: after the engine's 05:12 UTC final pass of yesterday
+    - cron: "25 10 * * *"         # 06:25 New York in summer (EDT), 05:25 in winter (EST): safely after the engine's 05:12 New York final pass of yesterday
   workflow_dispatch:
     inputs:
       shard:
@@ -122,7 +122,8 @@ jobs:
           retention-days: 14
 
   catalog:
-    # Folds whatever shards finished into stations.json; a failed shard keeps its platforms in the catalog as "missing".
+    # Folds whatever shards finished into stations.json, merging with the existing catalog so a single-shard dispatch
+    # or partial run does not overwrite the other shards as "missing".
     needs: [context, shard]
     if: ${{ always() && needs.context.result == 'success' && needs.shard.result != 'cancelled' }}
     runs-on: ubuntu-latest
@@ -149,11 +150,15 @@ jobs:
         run: |
           zip=$(python -m pipeline.gtfs ensure --cache data/gtfs | tail -1)      # prints the path of the version covering the service date
           echo "zip=$zip" >> "$GITHUB_OUTPUT"
+      - name: Pull existing catalog (for single-shard / partial merges)
+        run: python -m pipeline.mirror pull --dest prev --key stations.json || true
       - name: Build the catalog
         run: |
           ls summaries
           mkdir -p out
-          python -m pipeline.stations catalog --summaries summaries/summary_*.json --gtfs "${{ steps.gtfs.outputs.zip }}" --out out/stations.json
+          extra=""
+          if [ -f prev/stations.json ]; then extra="--existing prev/stations.json"; fi
+          python -m pipeline.stations catalog --summaries summaries/summary_*.json --gtfs "${{ steps.gtfs.outputs.zip }}" $extra --out out/stations.json
       - run: python -m pipeline.mirror push --src out --key stations.json
       - uses: actions/upload-artifact@v4
         with:
