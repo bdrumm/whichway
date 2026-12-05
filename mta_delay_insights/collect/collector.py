@@ -126,11 +126,14 @@ class Collector:
         return out
 
     def flush(self, now: float | None = None) -> int:
-        """Persist arrivals still pending in the trackers (call at the end of a bounded run)."""
+        """Persist arrivals and in-progress dwells/holds still pending in the trackers (end of a bounded run)."""
         now = now or time.time()
         n = 0
         for tracker in self.trackers.values():
             n += self.store.insert_arrivals(tracker.flush(now))
+        if self.track_dwells:
+            for dt in self.dwell_trackers.values():
+                self.store.insert_dwells(dt.flush())
         return n
 
     def replay(self, snapshots: Iterable[tuple[str, float, bytes]]) -> int:

@@ -8,22 +8,31 @@ import { POLL_SEC, VANISH_SLACK_SEC, SAMPLE_STOPS_AHEAD } from "../config.js";
 import { tripKey } from "../nyct.js";
 
 const round2 = x => Math.round(x * 100) / 100;
+export const MAX_POLL_GAP_SEC = 180;
 
 export class ArrivalTracker {
-  constructor({ stopsOfInterest = null, pollIntervalSec = POLL_SEC, vanishSlackSec = VANISH_SLACK_SEC, sampleStops = undefined } = {}) {
+  constructor({ stopsOfInterest = null, pollIntervalSec = POLL_SEC, vanishSlackSec = VANISH_SLACK_SEC, sampleStops = undefined, maxGapSec = MAX_POLL_GAP_SEC } = {}) {
     this.stopsOfInterest = stopsOfInterest ? new Set(stopsOfInterest) : null;
     this.pollIntervalSec = pollIntervalSec;
     this.vanishSlackSec = vanishSlackSec;
+    this.maxGapSec = maxGapSec;
     // Python: sample_stops=None means "the stops of interest"; a set (even empty) means that set
     this.sampleStops = sampleStops === undefined || sampleStops === null ? null : new Set(sampleStops);
     this.state = new Map();          // trip_key -> Map(stop_id -> TrackedStop)
     this.tripLastSeen = new Map();   // trip_key -> ts
     this.tripOrder = new Map();      // trip_key -> remaining stop order at the last poll
     this.samples = [];
+    this.lastPollTs = null;
   }
 
   /** Ingest one poll's trip-update rows; returns the arrivals observed since the last one. */
   update(predictions, snapshotTs) {
+    if (this.lastPollTs !== null && snapshotTs - this.lastPollTs > this.maxGapSec) {
+      this.state.clear();
+      this.tripLastSeen.clear();
+      this.tripOrder.clear();
+    }
+    this.lastPollTs = snapshotTs;
     const emitted = [];
     const seen = new Set();
     // groupby (trip_id, start_date) in order of first appearance, rows in feed order
@@ -43,14 +52,33 @@ export class ArrivalTracker {
       const orderNow = g.rows.map(r => r.stop_id);
       const current = new Set(orderNow);
       const prevOrder = this.tripOrder.get(key) || [];
-      let served = prevOrder.filter(sid => !current.has(sid));
-      if (served.length === 0) served = [...tracked.keys()].filter(sid => !current.has(sid));
+      let served = [];
+      if (prevOrder.length > 0) {
+        const firstKeep = prevOrder.findIndex(sid => current.has(sid));
+        if (firstKeep >= 0) {
+          served = prevOrder.slice(0, firstKeep);
+          for (let k = firstKeep; k < prevOrder.length; k++) {
+            const sid = prevOrder[k];
+            if (!current.has(sid)) tracked.delete(sid);
+          }
+        } else {
+          for (const sid of prevOrder) {
+            const tOld = tracked.get(sid);
+            if (tOld !== undefined && tOld.last_pred_ts <= snapshotTs + this.vanishSlackSec) served.push(sid);
+            else tracked.delete(sid);
+          }
+        }
+      }
+      const servedSet = new Set(served);
+      for (const sid of [...tracked.keys()]) {
+        if (!current.has(sid) && !servedSet.has(sid)) tracked.delete(sid);
+      }
       for (const stopId of served) {
         const ts = tracked.get(stopId);
         if (ts !== undefined) {
           tracked.delete(stopId);
           emitted.push(this._emit(ts, snapshotTs, "rt_dropoff"));
-          this._sample(key, stopId, ts, prevOrder, tracked, null);
+          this._sample(key, stopId, ts, prevOrder, tracked, snapshotTs);
         } else {
           this._sample(key, stopId, null, prevOrder, tracked, snapshotTs);
         }
@@ -102,7 +130,7 @@ export class ArrivalTracker {
   _sample(key, atStop, served, prevOrder, tracked, now) {
     const i = prevOrder.indexOf(atStop);
     if (i < 0) return;
-    const atTs = served !== null ? served.last_pred_ts : Number(now);
+    const atTs = served !== null ? (now != null ? Math.min(served.last_pred_ts, Number(now)) : served.last_pred_ts) : Number(now);
     let route = served !== null ? served.route_id : null;
     if (served === null) { for (const t of tracked.values()) { route = t.route_id; break; } }
     const keep = this.sampleStops !== null ? this.sampleStops : this.stopsOfInterest;
@@ -112,7 +140,7 @@ export class ArrivalTracker {
       const sid = prevOrder[j];
       if (keep !== null && !keep.has(sid)) continue;
       const t = tracked.get(sid);
-      if (t === undefined) continue;
+      if (t === undefined || t.last_pred_ts < atTs) continue;
       this.samples.push({ trip_key: key, route_id: route, stop_id: sid, at_stop: atStop, at_ts: atTs, stops_ahead: k, eta_ts: t.last_pred_ts });
     }
   }
@@ -163,6 +191,7 @@ export class ArrivalTracker {
       tripLastSeen: [...this.tripLastSeen],
       tripOrder: [...this.tripOrder],
       samples: this.samples,
+      lastPollTs: this.lastPollTs,
     };
   }
 
@@ -173,6 +202,7 @@ export class ArrivalTracker {
     for (const [k, v] of s.tripLastSeen || []) t.tripLastSeen.set(k, v);
     for (const [k, v] of s.tripOrder || []) t.tripOrder.set(k, v);
     t.samples = s.samples || [];
+    t.lastPollTs = s.lastPollTs ?? null;
     return t;
   }
 }

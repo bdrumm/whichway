@@ -106,3 +106,95 @@ def test_find_stations_exact_parent_id(static):
     some = static.stops[static.stops["parent_station"].isna() | (static.stops["parent_station"].astype(str) == "")]["stop_id"].iloc[0]
     hits = static.find_stations(some)
     assert hits["stop_id"].tolist() == [some]
+
+
+def test_dwell_tracker_rejects_1970_grace_poll_gap_and_flush():
+    from mta_delay_insights.collect.collector import Collector
+    from mta_delay_insights.sources import gtfs_realtime as rt
+    from mta_delay_insights.storage.db import Store
+
+    empty_vp = pd.DataFrame(columns=_veh("STOPPED_AT", "631N", T0).columns)
+
+    # 1) Corrupt 1970 vehicle_ts must be rejected (clamped to snapshot_ts, dwell_sec == 0, not 56.6 yrs!)
+    dt = DwellTracker({"631N"})
+    bad = _veh("STOPPED_AT", "631N", 8_519_706)
+    bad["snapshot_ts"] = T0
+    dt.update(bad, T0)
+    out = dt.update(_veh("IN_TRANSIT_TO", "630N", T0 + 30), T0 + 30)
+    assert len(out) == 1 and out.iloc[0]["stopped_from_ts"] == T0 and out.iloc[0]["dwell_sec"] == 0.0
+
+    # 2) 2-poll missed-VP grace: 1 or 2 missed polls keep the hold alive; 3rd missed poll closes it at last seen ts
+    dt2 = DwellTracker({"631N"})
+    dt2.update(_veh("STOPPED_AT", "631N", T0), T0)
+    dt2.update(_veh("STOPPED_AT", "631N", T0), T0 + 60)
+    assert dt2.update(empty_vp, T0 + 90).empty, "1st missed poll tolerated"
+    assert dt2.update(empty_vp, T0 + 120).empty, "2nd missed poll tolerated"
+    # Reappearing on poll after 2 misses continues the hold seamlessly without splitting
+    assert dt2.update(_veh("STOPPED_AT", "631N", T0), T0 + 150).empty
+    assert dt2.update(empty_vp, T0 + 180).empty
+    assert dt2.update(empty_vp, T0 + 210).empty
+    closed = dt2.update(empty_vp, T0 + 240)
+    assert len(closed) == 1 and closed.iloc[0]["stopped_to_ts"] == T0 + 150 and closed.iloc[0]["dwell_sec"] == 150.0
+
+    # 3) Poll gap > 180s (Mac sleep) splits/closes pre-sleep dwell at pre-sleep last_ts
+    dt3 = DwellTracker({"631N"})
+    dt3.update(_veh("STOPPED_AT", "631N", T0), T0)
+    dt3.update(_veh("STOPPED_AT", "631N", T0), T0 + 60)
+    # 30-minute Mac sleep, train still sitting there after wake
+    split = dt3.update(_veh("STOPPED_AT", "631N", T0 + 1860), T0 + 1860)
+    assert len(split) == 1 and split.iloc[0]["stopped_to_ts"] == T0 + 60 and split.iloc[0]["dwell_sec"] == 60.0
+
+    # 4) DwellTracker.flush() and Collector.flush() persist in-progress holds
+    store = Store(":memory:")
+    col = Collector(store, ["1234567S"], stops_of_interest={"631N"}, poll_interval_sec=30, track_dwells=True)
+    for dt_off in (0, 60, 120, 180):
+        pb = rt.encode_trip_updates([{"trip_id": "048000_6..N01R", "route_id": "6", "start_date": "20260921",
+                                      "stops": [("631N", T0 + 300, None)],
+                                      "vehicle": {"stop_id": "631N", "status": "STOPPED_AT", "ts": T0}}], T0 + dt_off)
+        col.ingest("1234567S", pb, T0 + dt_off)
+    assert store.dwells().empty, "still STOPPED_AT, not yet emitted"
+    col.flush(T0 + 200)
+    dw = store.dwells()
+    assert len(dw) == 1 and dw.iloc[0]["stop_id"] == "631N" and dw.iloc[0]["dwell_sec"] == 180.0
+
+
+def test_holds_exclude_all_trip_terminals_and_ignore_expired_alerts():
+    import io
+    import zipfile
+    from mta_delay_insights.sources.gtfs_static import StaticGTFS
+
+    # Feed where R has a short-turn terminal at G21N, while E runs through G21N
+    stops = "stop_id,stop_name,stop_lat,stop_lon,location_type,parent_station\n" \
+            "R45N,Bay Ridge,40.62,-74.03,0,R45\nG21N,Queens Plaza,40.75,-73.94,0,G21\nG08N,Forest Hills,40.72,-73.84,0,G08\n"
+    routes = "route_id,route_short_name,route_long_name,route_type\nR,R,Broadway,1\nE,E,8 Av,1\n"
+    trips = "route_id,service_id,trip_id,direction_id\nR,W,W_01_R..N,0\nR,W,W_02_R..N,0\nR,W,W_03_R..N,0\nE,W,W_04_E..N,0\n"
+    st = "\n".join([
+        "trip_id,arrival_time,departure_time,stop_id,stop_sequence",
+        "W_01_R..N,08:00:00,08:00:00,R45N,1", "W_01_R..N,08:30:00,08:30:00,G21N,2", "W_01_R..N,08:50:00,08:50:00,G08N,3",
+        "W_02_R..N,08:10:00,08:10:00,R45N,1", "W_02_R..N,08:40:00,08:40:00,G21N,2", "W_02_R..N,09:00:00,09:00:00,G08N,3",
+        # Short-turn R trip terminating at G21N
+        "W_03_R..N,08:20:00,08:20:00,R45N,1", "W_03_R..N,08:50:00,08:50:00,G21N,2",
+        # E runs through G21N (does NOT terminate there)
+        "W_04_E..N,08:00:00,08:00:00,R45N,1", "W_04_E..N,08:25:00,08:25:00,G21N,2", "W_04_E..N,08:45:00,08:45:00,G08N,3",
+    ]) + "\n"
+    cal = "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\nW,1,1,1,1,1,1,1,20260901,20261231\n"
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("stops.txt", stops); zf.writestr("routes.txt", routes); zf.writestr("trips.txt", trips)
+        zf.writestr("stop_times.txt", st); zf.writestr("calendar.txt", cal)
+    g = StaticGTFS.load(buf.getvalue())
+
+    holds_df = pd.DataFrame([
+        {"trip_key": "k|1", "route_id": "R", "direction": "N", "stop_id": "G21N", "stopped_from_ts": T0, "stopped_to_ts": T0 + 400, "dwell_sec": 400.0, "polls": 12},
+        {"trip_key": "k|2", "route_id": "E", "direction": "N", "stop_id": "G21N", "stopped_from_ts": T0 + 2000, "stopped_to_ts": T0 + 2400, "dwell_sec": 400.0, "polls": 12},
+    ])
+    # Alert ended 10 minutes BEFORE E's hold at T0+2000 -> must NOT match!
+    alerts_df = pd.DataFrame([
+        {"alert_id": "old", "alert_type": "Delays", "planned": False, "header": "E delays",
+         "active_start": T0, "active_end": T0 + 1400, "updated_at": T0 + 1400, "routes": ["E"]},
+    ])
+    s = hold_summary(holds_df, alerts_df, g)
+    assert s["n_terminal"] == 1 and s["n"] == 1, "R short-turn at G21N excluded; through-running E at G21N kept"
+    assert s["by_route"][0]["route"] == "E"
+    m = match_holds_to_alerts(holds_df[holds_df["route_id"] == "E"], alerts_df)
+    assert m["alert_id"].isna().all(), "alert that ended before hold started must not match"

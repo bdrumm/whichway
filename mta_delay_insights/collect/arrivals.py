@@ -19,6 +19,7 @@ import pandas as pd
 from ..storage.db import ARRIVAL_COLUMNS, ETA_SAMPLE_COLUMNS
 
 SAMPLE_STOPS_AHEAD = (1, 2, 3, 5, 8, 12)   # ETA snapshots kept when the train is this many stops away
+MAX_POLL_GAP_SEC = 180.0                    # reset stale trips across long poll gaps (e.g. Mac sleep)
 
 
 @dataclass
@@ -48,10 +49,12 @@ class ArrivalTracker:
     poll_interval_sec: float = 30.0
     vanish_slack_sec: float = 120.0
     sample_stops: set[str] | None = None      # stops for which ETA samples are kept (default: stops of interest)
+    max_gap_sec: float = MAX_POLL_GAP_SEC
     state: dict[str, dict[str, TrackedStop]] = field(default_factory=dict)
     trip_last_seen: dict[str, float] = field(default_factory=dict)
     trip_order: dict[str, list[str]] = field(default_factory=dict)   # remaining stop order at the last poll
     samples: list[dict] = field(default_factory=list)
+    last_poll_ts: float | None = None
 
     @staticmethod
     def trip_key(trip_id: str, start_date: str | None) -> str:
@@ -59,12 +62,16 @@ class ArrivalTracker:
 
     def update(self, predictions: pd.DataFrame, snapshot_ts: float) -> pd.DataFrame:
         """Ingest one snapshot; return a DataFrame of arrivals observed since the last one."""
+        # Reset stale trip state across long polling gaps (e.g. Mac sleep) to prevent bursts of stale pre-sleep arrivals.
+        if self.last_poll_ts is not None and snapshot_ts - self.last_poll_ts > self.max_gap_sec:
+            self.state.clear()
+            self.trip_last_seen.clear()
+            self.trip_order.clear()
+        self.last_poll_ts = snapshot_ts
+
         emitted: list[dict] = []
         seen_trips: set[str] = set()
         if not predictions.empty:
-            preds = predictions
-            if self.stops_of_interest:
-                preds = preds[preds["stop_id"].isin(self.stops_of_interest)]
             for (trip_id, start_date), grp in predictions.groupby(["trip_id", "start_date"], dropna=False, sort=False):
                 start_date = None if pd.isna(start_date) else start_date
                 key = self.trip_key(trip_id, start_date)
@@ -74,13 +81,34 @@ class ArrivalTracker:
                 order_now = list(grp["stop_id"])
                 current = set(order_now)
                 prev_order = self.trip_order.get(key, [])
-                # Stops we tracked that are no longer predicted -> served.
-                served = [sid for sid in prev_order if sid not in current] or [sid for sid in tracked if sid not in current]
+                # Only stops removed from the *front* of prev_order were served; middle/later stops removed
+                # while an earlier stop still appears in order_now were skipped (e.g. local->express reroute).
+                if prev_order:
+                    first_keep = next((i for i, sid in enumerate(prev_order) if sid in current), None)
+                    if first_keep is not None:
+                        served = prev_order[:first_keep]
+                        for sid in prev_order[first_keep:]:
+                            if sid not in current:
+                                tracked.pop(sid, None)
+                    else:
+                        served = []
+                        for sid in prev_order:
+                            t_old = tracked.get(sid)
+                            if t_old is not None and t_old.last_pred_ts <= snapshot_ts + self.vanish_slack_sec:
+                                served.append(sid)
+                            else:
+                                tracked.pop(sid, None)
+                else:
+                    served = []
+                served_set = set(served)
+                for sid in list(tracked):
+                    if sid not in current and sid not in served_set:
+                        tracked.pop(sid, None)
                 for stop_id in served:
                     ts = tracked.pop(stop_id, None)
                     if ts is not None:
                         emitted.append(self._emit(ts, snapshot_ts, source="rt_dropoff"))
-                        self._sample(key, stop_id, ts, prev_order, tracked)
+                        self._sample(key, stop_id, ts, prev_order, tracked, snapshot_ts)
                     else:
                         self._sample(key, stop_id, None, prev_order, tracked, snapshot_ts)
                 self.trip_order[key] = order_now
@@ -135,7 +163,10 @@ class ArrivalTracker:
         if at_stop not in prev_order:
             return
         i = prev_order.index(at_stop)
-        at_ts = served.last_pred_ts if served is not None else float(now)
+        if served is not None:
+            at_ts = min(served.last_pred_ts, float(now)) if now is not None else served.last_pred_ts
+        else:
+            at_ts = float(now)
         route = served.route_id if served is not None else next((t.route_id for t in tracked.values()), None)
         keep = self.sample_stops if self.sample_stops is not None else self.stops_of_interest
         for k in SAMPLE_STOPS_AHEAD:
@@ -146,7 +177,7 @@ class ArrivalTracker:
             if keep is not None and sid not in keep:
                 continue
             t = tracked.get(sid)
-            if t is None:
+            if t is None or t.last_pred_ts < at_ts:
                 continue
             self.samples.append({"trip_key": key, "route_id": route, "stop_id": sid, "at_stop": at_stop, "at_ts": at_ts,
                                  "stops_ahead": k, "eta_ts": t.last_pred_ts})

@@ -211,3 +211,50 @@ def test_link_adopts_the_file_in_use_and_cli_prints_the_path(feeds, tmp_path, mo
     assert capsys.readouterr().out.strip() == str(cache / "SEP26-2026-10.zip")
     assert gtfs_mod.main(["list", "--cache", str(cache)]) == 0
     assert [v["version"] for v in json.loads(capsys.readouterr().out)] == ["SEP26-2026-10", "NOV26-2026-11"]
+
+
+def test_gtfs_cache_resolves_multi_pick_and_caches_loads(feeds, tmp_path, monkeypatch):
+    cache_dir = tmp_path / "gtfs"
+    http = FakeHTTP()
+    http.set("subway", feeds["oct"], '"oct"')
+    gtfs_mod.ensure(cache_dir, date(2026, 10, 15), session=http, sources=("subway",))
+    http.set("subway", feeds["nov"], '"nov"')
+    gtfs_mod.ensure(cache_dir, date(2026, 11, 1), session=http, sources=("subway",))
+
+    loads: list[Path] = []
+    orig_load = StaticGTFS.load
+
+    def counting_load(src):
+        loads.append(Path(src))
+        return orig_load(src)
+
+    monkeypatch.setattr(StaticGTFS, "load", classmethod(lambda cls, src: counting_load(src)))
+
+    cache = gtfs_mod.GTFSCache(cache_dir)
+    g_oct1 = cache.static_for(date(2026, 10, 10))
+    g_oct2 = cache(date(2026, 10, 31))
+    assert g_oct1 is g_oct2 and g_oct1.covers(date(2026, 10, 31)) and not g_oct1.covers(date(2026, 11, 1))
+    g_nov1 = cache.static_for(date(2026, 11, 1))
+    g_nov2 = cache(date(2026, 11, 20))
+    assert g_nov1 is g_nov2 and g_nov1 is not g_oct1 and g_nov1.covers(date(2026, 11, 1))
+    assert len(loads) == 2 and cache.loaded_count == 2, "each pick zip is loaded only once across multiple days"
+
+    # LRU eviction with max_cached=1
+    small = gtfs_mod.GTFSCache(cache_dir, max_cached=1)
+    small.static_for(date(2026, 10, 10))
+    small.static_for(date(2026, 11, 5))
+    assert small.loaded_count == 1
+
+    # Fallback zip when cache_dir is empty or lacks coverage
+    fb_path = tmp_path / "fallback_oct.zip"
+    fb_path.write_bytes(feeds["oct"])
+    empty_cache = gtfs_mod.GTFSCache(tmp_path / "missing_dir", fallback_zip=fb_path)
+    assert empty_cache.static_for(date(2026, 10, 15)).covers(date(2026, 10, 15))
+    # Also works on an unindexed directory containing raw *.zip files
+    raw_dir = tmp_path / "raw_zips"
+    raw_dir.mkdir()
+    (raw_dir / "a.zip").write_bytes(feeds["oct"])
+    (raw_dir / "b.zip").write_bytes(feeds["nov"])
+    raw_cache = gtfs_mod.GTFSCache(raw_dir)
+    assert raw_cache(date(2026, 10, 20)).covers(date(2026, 10, 20))
+    assert raw_cache(date(2026, 11, 10)).covers(date(2026, 11, 10))

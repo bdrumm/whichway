@@ -277,12 +277,17 @@ class Lake:
         return self.read_range("dwells", start, end, (MAC, ACTION))
 
     def holds(self, start: date | None = None, end: date | None = None, hold_sec: float = HOLD_SEC) -> pd.DataFrame:
-        """Stops of ``hold_sec`` or longer: the branch's hold log and the Mac's dwells above the threshold."""
-        h = self.read_range("holds", start, end, (ACTION,))
-        d = self.dwells(start, end)
-        if len(d):
-            d = d[d["dwell_sec"] >= hold_sec]
-        frames = [f for f in (h, d) if len(f)]
+        """Stops of ``hold_sec`` or longer: continuous Mac holds first, then the branch's hold log and Action dwells."""
+        mac_d = self.read_range("dwells", start, end, (MAC,))
+        if len(mac_d):
+            mac_d = mac_d[mac_d["dwell_sec"] >= hold_sec]
+        act_h = self.read_range("holds", start, end, (ACTION,))
+        if len(act_h):
+            act_h = act_h[act_h["dwell_sec"] >= hold_sec]
+        act_d = self.read_range("dwells", start, end, (ACTION,))
+        if len(act_d):
+            act_d = act_d[act_d["dwell_sec"] >= hold_sec]
+        frames = [f for f in (mac_d, act_h, act_d) if len(f)]
         if not frames:
             return pd.DataFrame(columns=DWELL_COLUMNS)
         return pd.concat(frames, ignore_index=True).drop_duplicates(["trip_key", "stop_id"], keep="first").reset_index(drop=True)
@@ -368,12 +373,32 @@ class Lake:
             if len(arch):
                 n += self.write("arrivals", day, ARCHIVE, arch)
                 self._note_service_days(day, arch)
+                self._clear_archive_errors(day, arch)
             rest = df[src != subwaydata.SOURCE]
             if len(rest):
                 n += self.write("arrivals", day, ACTION, rest)
         else:
             n += self.write(table, day, ACTION, df)
         return n
+
+    def _clear_archive_errors(self, day: str, arch: pd.DataFrame) -> None:
+        """Clear stale ``manifest['archive'][sd]['error']`` entries once archive rows arrive via ``sync_tree``."""
+        archive_manifest = self.manifest["archive"]
+        counts = arch["start_date"].astype(str).str.replace("-", "").value_counts() if "start_date" in arch else pd.Series(dtype=int)
+        seen_sds: dict[str, int] = {}
+        for sd, cnt in counts.items():
+            if len(sd) == 8 and sd.isdigit():
+                seen_sds[f"{sd[:4]}-{sd[4:6]}-{sd[6:]}"] = int(cnt)
+        if not seen_sds:
+            rec = archive_manifest.get(day)
+            if rec and rec.get("error"):
+                archive_manifest[day] = {"rows": int(len(arch)), "at": time.time(), "via": "branch"}
+            return
+        for sd, cnt in seen_sds.items():
+            rec = archive_manifest.get(sd)
+            if rec and rec.get("error"):
+                if sd == day or self.service_day_covered(date.fromisoformat(sd)):
+                    archive_manifest[sd] = {"rows": cnt, "at": time.time(), "via": "branch"}
 
     def _note_service_days(self, day: str, arch: pd.DataFrame) -> None:
         counts = arch["start_date"].astype(str).str.replace("-", "").value_counts()
@@ -393,7 +418,11 @@ class Lake:
             if len(old) and "ts" in old and "ts" in new:
                 both = pd.concat([old, new], ignore_index=True)
                 both["ts"] = pd.to_datetime(both["ts"])
-                both = both.drop_duplicates("ts", keep="last").sort_values("ts")
+                if "ts_epoch" in both.columns and both["ts_epoch"].notna().all():
+                    both["ts_epoch"] = pd.to_numeric(both["ts_epoch"], errors="coerce")
+                    both = both.drop_duplicates("ts_epoch", keep="last").sort_values("ts_epoch")
+                else:
+                    both = both.drop_duplicates("ts", keep="last").sort_values("ts")
                 both.to_csv(dst, index=False, compression="gzip")
                 return
         dst.write_bytes(data)

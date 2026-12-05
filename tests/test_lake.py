@@ -228,3 +228,61 @@ def test_normalize_types():
     assert list(out.columns) == lk.ARRIVAL_COLUMNS
     assert out["start_date"].iloc[0] == "20260901" and out["actual_track"].iloc[0] == "4" and pd.isna(out["sched_track"].iloc[0])
     assert out["arrival_ts"].dtype == "float64" and out["arrival_ts"].iloc[0] == 1790000000.0 and pd.isna(out["n_predictions"].iloc[0])
+
+
+def test_lake_holds_prefers_mac_over_action(tmp_path):
+    lake = Lake(tmp_path / "lake")
+    t0 = 1_795_000_000.0
+    d = lk.local_day(t0)
+    # Truncated 200s Action hold vs continuous 600s Mac hold for the exact same (trip_key, stop_id)
+    act_hold = pd.DataFrame([{"trip_key": "20261118|t1", "route_id": "6", "direction": "N", "stop_id": "631N",
+                              "stopped_from_ts": t0, "stopped_to_ts": t0 + 200.0, "dwell_sec": 200.0, "polls": 7},
+                             {"trip_key": "20261118|t_act_only", "route_id": "6", "direction": "N", "stop_id": "632N",
+                              "stopped_from_ts": t0 + 50, "stopped_to_ts": t0 + 300.0, "dwell_sec": 250.0, "polls": 8}])
+    mac_dwell = pd.DataFrame([{"trip_key": "20261118|t1", "route_id": "6", "direction": "N", "stop_id": "631N",
+                               "stopped_from_ts": t0, "stopped_to_ts": t0 + 600.0, "dwell_sec": 600.0, "polls": 20}])
+    lake.write("holds", d, ACTION, act_hold)
+    lake.write("dwells", d, MAC, mac_dwell)
+    got = lake.holds().set_index("trip_key")
+    assert len(got) == 2
+    assert got.loc["20261118|t1", "dwell_sec"] == 600.0, "MAC continuous hold must beat truncated ACTION hold"
+    assert got.loc["20261118|t_act_only", "dwell_sec"] == 250.0
+
+
+def test_sync_tree_clears_manifest_archive_error(tmp_path):
+    lake = Lake(tmp_path / "lake")
+    lake.manifest["archive"]["2026-11-20"] = {"error": "404", "at": 1000.0}
+    lake.manifest["archive"]["2026-11-21"] = {"error": "404", "at": 1000.0}
+    lake.save_manifest()
+    branch = tmp_path / "branch"
+    (branch / "arrivals_all").mkdir(parents=True)
+    # 2026-11-20 has its own subwaydata archive rows; 2026-11-21 only has spillover from 2026-11-20
+    df20 = pd.DataFrame([{"trip_key": "20261120|t1", "trip_id": "t1", "route_id": "6", "start_date": "20261120",
+                          "direction": "N", "stop_id": "631N", "arrival_ts": 1_795_180_000.0, "departure_ts": 1_795_180_020.0,
+                          "source": "subwaydata", "confidence": 0.95}])
+    df21 = pd.DataFrame([{"trip_key": "20261120|t2", "trip_id": "t2", "route_id": "6", "start_date": "20261120",
+                          "direction": "N", "stop_id": "631N", "arrival_ts": 1_795_237_500.0, "departure_ts": 1_795_237_520.0,
+                          "source": "subwaydata", "confidence": 0.95}])
+    df20.to_csv(branch / "arrivals_all" / "2026-11-20.csv.gz", index=False, compression="gzip")
+    df21.to_csv(branch / "arrivals_all" / "2026-11-21.csv.gz", index=False, compression="gzip")
+    lake.sync_tree(DirTree(branch), fetch=False)
+    assert "error" not in lake.manifest["archive"]["2026-11-20"], "ingested archive day must clear stale error"
+    assert "2026-11-20" not in lake.coverage()["archive_failed"]
+    assert lake.manifest["archive"]["2026-11-21"].get("error") == "404", "spillover-only day must keep error"
+
+
+def test_weather_hourly_merge_preserves_dst_fallback_via_ts_epoch(tmp_path):
+    import gzip
+    from mta_delay_insights.sources import weather as wx
+
+    lake = Lake(tmp_path / "lake")
+    (lake.root / "context").mkdir()
+    p1 = {"hourly": {"time": ["2026-11-01T00:00", "2026-11-01T01:00", "2026-11-01T01:00", "2026-11-01T02:00"],
+                     "temperature_2m": [10, 11, 12, 13], "precipitation": [0, 1, 2, 0],
+                     "rain": [0, 1, 2, 0], "snowfall": [0, 0, 0, 0], "wind_speed_10m": [5, 5, 5, 5], "weather_code": [0, 61, 61, 0]}}
+    df1 = wx.weather_frame(p1)
+    df1.to_csv(lake.root / "context" / "weather_hourly.csv.gz", index=False, compression="gzip")
+    lake._ingest_context("weather_hourly.csv.gz", gzip.compress(df1.to_csv(index=False).encode()))
+    merged = pd.read_csv(lake.root / "context" / "weather_hourly.csv.gz")
+    assert len(merged) == 4 and merged["ts_epoch"].nunique() == 4
+    assert merged["precip_mm"].tolist() == [0.0, 1.0, 2.0, 0.0]

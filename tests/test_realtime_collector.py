@@ -61,3 +61,46 @@ def test_collector_replay_recovers_true_arrivals(static):
     assert (got["confidence"] >= 0.8).mean() > 0.8
     stats = store.snapshot_stats()
     assert int(stats["polls"].iloc[0]) == len(snaps)
+
+
+def test_gtfs_rt_ignores_skipped_stops_and_canceled_trips():
+    data = rt.encode_trip_updates([
+        {"trip_id": "007800_6..N01R", "route_id": "6", "start_date": "20260909",
+         "stops": [("633N", 1000, 1030), ("632N", 1100, 1130, "SKIPPED"), ("631N", 1200, 1230)]},
+        {"trip_id": "008000_6..N01R", "route_id": "6", "start_date": "20260909",
+         "schedule_relationship": "CANCELED",
+         "stops": [("633N", 1300, 1330), ("632N", 1400, 1430)]},
+    ], feed_ts=900)
+    tu = rt.trip_updates_frame(rt.parse_feed(data), "1234567S", snapshot_ts=900)
+    assert list(tu["trip_id"].unique()) == ["007800_6..N01R"]
+    assert list(tu["stop_id"]) == ["633N", "631N"]
+
+
+def test_arrival_tracker_skipped_middle_stops_sleep_gap_and_clamped_at_ts():
+    cols = ["snapshot_ts", "feed_ts", "feed", "trip_id", "route_id", "start_date", "direction", "stop_id",
+            "stop_sequence", "arrival_ts", "departure_ts", "schedule_relationship"]
+
+    def frame(ts, stops, trip="t1"):
+        return pd.DataFrame([[ts, ts, "f", trip, "6", "20260909", "N", s, None, a, a, "SCHEDULED"] for s, a in stops], columns=cols)
+
+    # 1) Local->express reroute: middle stops 632N and 631N removed while 633N is still ahead -> ZERO arrivals emitted
+    t = ArrivalTracker(poll_interval_sec=30)
+    t.update(frame(1000, [("633N", 1060), ("632N", 1160), ("631N", 1260), ("630N", 1360)]), 1000)
+    out = t.update(frame(1030, [("633N", 1065), ("630N", 1300)]), 1030)
+    assert out.empty, "skipped middle stops must NOT emit phantom rt_dropoff"
+    assert set(t.state["20260909|t1"].keys()) == {"633N", "630N"}, "skipped middle stops removed from tracked state"
+
+    # 2) Front stop served + future predicted arrival_ts -> at_ts in ETA sample clamped to <= snapshot_ts
+    t2 = ArrivalTracker(poll_interval_sec=30)
+    t2.update(frame(1000, [("633N", 1900), ("632N", 2000), ("631N", 2100)]), 1000)  # +15m future pred
+    out2 = t2.update(frame(1030, [("632N", 2000), ("631N", 2100)]), 1030)
+    assert len(out2) == 1 and out2.iloc[0]["arrival_ts"] == 1030
+    samples = t2.take_samples()
+    assert len(samples) == 2 and (samples["at_ts"] <= 1030).all() and (samples["eta_ts"] >= samples["at_ts"]).all()
+
+    # 3) Poll gap > 180s (Mac sleep) resets stale trips without emitting sleep burst
+    t3 = ArrivalTracker(poll_interval_sec=30)
+    t3.update(frame(1000, [("633N", 1050), ("632N", 1150)]), 1000)
+    assert t3.pending() == 2
+    burst = t3.update(frame(1400, [("630N", 1500)], trip="t2"), 1400)  # 400s gap > 180s
+    assert burst.empty and "20260909|t1" not in t3.state and t3.pending() == 1

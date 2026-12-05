@@ -56,3 +56,17 @@ test("unknown fields, groups and a broken entity are skipped, not fatal", () => 
   assert.equal(f.bad_entities, 1);
   assert.throws(() => parseFeed(new Uint8Array([0x80])), /truncated/);
 });
+
+test("SKIPPED stop_time_updates and CANCELED trips are ignored", () => {
+  const f = parseFeed(encodeFeed({
+    feedTs: 900,
+    trips: [
+      { trip_id: "t1..N", route_id: "6", start_date: "20260909",
+        stops: [["633N", 1000, 1030], ["632N", 1100, 1130, { schedule_relationship: 1 }], ["631N", 1200, 1230]] },
+      { trip_id: "t2..N", route_id: "6", start_date: "20260909", schedule_relationship: 3,
+        stops: [["633N", 1300, 1330]] },
+    ],
+  }));
+  const tu = tripUpdatesFrame(f, "1234567S", 900);
+  assert.deepEqual(tu.map(r => [r.trip_id, r.stop_id]), [["t1..N", "633N"], ["t1..N", "631N"]]);
+});
