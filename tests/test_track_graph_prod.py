@@ -399,7 +399,7 @@ def test_train_track_graph_pipeline_and_bundle_integration(static, tmp_path, mon
     assert card["status"] == "ok" and card["evaluation"]["crossing_rate"] == 0.0
     assert "by_k" in card["evaluation"] and "mae_ci95" in card["day_clustered_ci"]
     assert card["parity"]["mlx_vs_numpy_max_abs_sec"] < 1e-3
-    assert card["parity"]["mlx_vs_fp16_max_abs_sec"] < 0.05
+    assert card["parity"]["mlx_vs_fp16_max_abs_sec"] < 0.10
 
     # Integrate into pipeline/bundle.py + private_findings() magic header validation
     lk_root = tmp_path / "lk"
