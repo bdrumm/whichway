@@ -74,20 +74,90 @@ def flag_arrivals(arrivals: pd.DataFrame, sched_counts: pd.DataFrame | None = No
     return a
 
 
-def _route_bucket_stats(flagged: pd.DataFrame) -> pd.DataFrame:
-    """Per (service_date, hour, route) headway statistics, later weighted by arrivals per route."""
+def _route_sched_weight_map(
+    flagged: pd.DataFrame,
+    sched_counts: pd.DataFrame | None = None,
+    route_sched: pd.DataFrame | None = None,
+) -> pd.DataFrame | None:
+    """Return per-(service_date, hour, route_id) scheduled count table if available."""
+    src = route_sched
+    if src is None and sched_counts is not None and not sched_counts.empty:
+        if {"service_date", "hour", "route_id", "n_sched"} <= set(sched_counts.columns):
+            src = sched_counts
+    if src is not None and not src.empty and {"service_date", "hour", "route_id", "n_sched"} <= set(src.columns):
+        rs = src[["service_date", "hour", "route_id", "n_sched"]].copy()
+        rs["route_id"] = rs["route_id"].astype(str)
+        rs["hour"] = rs["hour"].astype(int)
+        rs = rs.groupby(["service_date", "hour", "route_id"], sort=False)["n_sched"].sum().reset_index()
+        return rs.rename(columns={"n_sched": "_explicit_n_sched"})
+    if "route_n_sched" in flagged.columns:
+        rs = flagged.groupby(["service_date", "hour", "route_id"], sort=False)["route_n_sched"].median().reset_index()
+        rs["route_id"] = rs["route_id"].astype(str)
+        return rs.rename(columns={"route_n_sched": "_explicit_n_sched"})
+    return None
+
+
+def _attach_route_weights(
+    agg: pd.DataFrame,
+    flagged: pd.DataFrame,
+    sched_counts: pd.DataFrame | None = None,
+    route_sched: pd.DataFrame | None = None,
+) -> pd.Series:
+    """Scheduled service weight per (service_date, hour, route_id) to prevent Simpson's paradox.
+
+    Priority: explicit per-route ``n_sched`` > inferred ``3600 / sched_headway_sec`` > observed ``n``.
+    """
+    a = agg.copy()
+    a["route_id"] = a["route_id"].astype(str)
+    w = pd.Series(np.nan, index=a.index, dtype=float)
+    rs = _route_sched_weight_map(flagged, sched_counts=sched_counts, route_sched=route_sched)
+    if rs is not None and not rs.empty:
+        m = a[["service_date", "hour", "route_id"]].merge(rs, on=["service_date", "hour", "route_id"], how="left")
+        exp = pd.to_numeric(m["_explicit_n_sched"], errors="coerce").to_numpy(dtype=float)
+        w = pd.Series(np.where(np.isfinite(exp) & (exp > 0), exp, np.nan), index=a.index, dtype=float)
+    if w.isna().any() and "sched_hw_med" in a.columns:
+        shw = pd.to_numeric(a["sched_hw_med"], errors="coerce")
+        inferred = np.where(np.isfinite(shw) & (shw > 0), 3600.0 / shw, np.nan)
+        w = w.fillna(pd.Series(inferred, index=a.index, dtype=float))
+    w = w.fillna(a["n"].astype(float))
+    return w.clip(lower=1e-9)
+
+
+def _route_bucket_stats(
+    flagged: pd.DataFrame,
+    sched_counts: pd.DataFrame | None = None,
+    route_sched: pd.DataFrame | None = None,
+) -> pd.DataFrame:
+    """Per (service_date, hour, route) headway statistics, weighted by scheduled service per route."""
     keys = ["service_date", "hour", "route_id"]
-    g = flagged.groupby(keys, sort=False)
     hw = flagged["headway_sec"]
-    tmp = flagged.assign(_hw=hw, _hw2=hw ** 2, _has=hw.notna().astype(int), _ref=flagged["ref_headway_sec"])
-    agg = tmp.groupby(keys, sort=False).agg(n=("_has", "size"), n_hw=("_has", "sum"), hw_sum=("_hw", "sum"),
-                                              hw2_sum=("_hw2", "sum"), hw_mean=("_hw", "mean"), hw_std=("_hw", lambda x: x.std(ddof=0)),
-                                              ref_med=("_ref", "median")).reset_index()
-    agg = agg[agg["n_hw"] > 0]
+    sched_hw = flagged["sched_headway_sec"].astype(float) if "sched_headway_sec" in flagged.columns else pd.Series(np.nan, index=flagged.index)
+    tmp = flagged.assign(
+        _hw=hw,
+        _hw2=hw ** 2,
+        _has=hw.notna().astype(int),
+        _ref=flagged["ref_headway_sec"],
+        _shw=sched_hw,
+    )
+    agg = tmp.groupby(keys, sort=False).agg(
+        n=("_has", "size"),
+        n_hw=("_has", "sum"),
+        hw_sum=("_hw", "sum"),
+        hw2_sum=("_hw2", "sum"),
+        hw_mean=("_hw", "mean"),
+        hw_std=("_hw", lambda x: x.std(ddof=0)),
+        ref_med=("_ref", "median"),
+        sched_hw_med=("_shw", "median"),
+    ).reset_index()
+    agg = agg[agg["n_hw"] > 0].copy()
+    if agg.empty:
+        return pd.DataFrame(columns=["service_date", "hour", "expected_wait_sec", "sched_expected_wait_sec", "headway_mean_sec", "headway_cv"])
     agg["ew"] = agg["hw2_sum"] / (2.0 * agg["hw_sum"])
     agg["cv"] = np.where((agg["n_hw"] > 1) & (agg["hw_mean"] > 0), agg["hw_std"] / agg["hw_mean"], 0.0)
-    agg = agg[np.isfinite(agg["ew"]) & np.isfinite(agg["ref_med"])]
-    w = agg["n"].astype(float)
+    agg = agg[np.isfinite(agg["ew"]) & np.isfinite(agg["ref_med"])].copy()
+    if agg.empty:
+        return pd.DataFrame(columns=["service_date", "hour", "expected_wait_sec", "sched_expected_wait_sec", "headway_mean_sec", "headway_cv"])
+    w = _attach_route_weights(agg, flagged, sched_counts=sched_counts, route_sched=route_sched)
     out = pd.DataFrame({
         "service_date": agg["service_date"], "hour": agg["hour"],
         "_w": w, "_ew": w * agg["ew"], "_sew": w * agg["ref_med"] / 2.0, "_hm": w * agg["hw_mean"], "_cv": w * agg["cv"],
@@ -99,9 +169,24 @@ def _route_bucket_stats(flagged: pd.DataFrame) -> pd.DataFrame:
     return out[["service_date", "hour", "expected_wait_sec", "sched_expected_wait_sec", "headway_mean_sec", "headway_cv"]]
 
 
+def _weighted_route_agg(ragg: pd.DataFrame, col: str) -> pd.Series:
+    """Weighted average of ``col`` across routes within (service_date, hour) using ``_w``."""
+    v = pd.to_numeric(ragg[col], errors="coerce")
+    w = ragg["_w"].where(v.notna(), 0.0)
+    num = (v.fillna(0.0) * w).groupby([ragg["service_date"], ragg["hour"]], sort=False).sum()
+    den = w.groupby([ragg["service_date"], ragg["hour"]], sort=False).sum()
+    return num / den.replace(0.0, np.nan)
+
+
 def hourly_profile(flagged: pd.DataFrame, sched_counts: pd.DataFrame | None = None,
-                   defaults: config.AnalysisDefaults = config.DEFAULTS) -> pd.DataFrame:
-    """Aggregate flagged arrivals into the per (service_date, hour) profile (vectorised)."""
+                   defaults: config.AnalysisDefaults = config.DEFAULTS,
+                   route_sched: pd.DataFrame | None = None) -> pd.DataFrame:
+    """Aggregate flagged arrivals into the per (service_date, hour) profile (vectorised).
+
+    Multi-route platforms weight per-route expected wait, lateness, and problem shares by
+    scheduled service weight (``n_sched`` when available, else ``3600 / sched_headway_sec``)
+    so a route that cancels most of its trains cannot vanish from platform severity.
+    """
     if flagged.empty:
         return pd.DataFrame(columns=PROFILE_COLUMNS)
     f = flagged
@@ -109,14 +194,18 @@ def hourly_profile(flagged: pd.DataFrame, sched_counts: pd.DataFrame | None = No
         f = f.assign(pred_drift_sec=np.nan)
     if "bucket_start_ts" not in f:
         f = f.assign(bucket_start_ts=np.nan)
+    if "sched_headway_sec" not in f:
+        f = f.assign(sched_headway_sec=np.nan)
     keys = ["service_date", "hour"]
-    prof = f.groupby(keys, sort=False).agg(
-        n_actual=("arrival_ts", "size"),
+    rkeys = ["service_date", "hour", "route_id"]
+    ragg = f.groupby(rkeys, sort=False).agg(
+        n=("arrival_ts", "size"),
         lateness_median_sec=("lateness_sec", "median"),
         lateness_mean_sec=("lateness_sec", "mean"),
         lateness_p90_sec=("lateness_sec", lambda x: x.quantile(0.9) if x.notna().any() else np.nan),
         late_share=("is_late", "mean"),
         sched_headway_sec=("ref_headway_sec", "median"),
+        sched_hw_med=("sched_headway_sec", "median"),
         bunching_share=("is_bunched", "mean"),
         gap_share=("is_gap", "mean"),
         max_gap_sec=("headway_sec", "max"),
@@ -124,9 +213,28 @@ def hourly_profile(flagged: pd.DataFrame, sched_counts: pd.DataFrame | None = No
         problem_share=("problem", "mean"),
         bucket_start_ts=("bucket_start_ts", "min"),
     ).reset_index()
-    prof = prof.merge(_route_bucket_stats(f), on=keys, how="left")
+    ragg["_w"] = _attach_route_weights(ragg, f, sched_counts=sched_counts, route_sched=route_sched)
+
+    base = ragg.groupby(keys, sort=False).agg(
+        n_actual=("n", "sum"),
+        max_gap_sec=("max_gap_sec", "max"),
+        bucket_start_ts=("bucket_start_ts", "min"),
+    )
+    for col in ("lateness_median_sec", "lateness_mean_sec", "lateness_p90_sec", "late_share",
+                "sched_headway_sec", "bunching_share", "gap_share", "pred_drift_mean_sec", "problem_share"):
+        base[col] = _weighted_route_agg(ragg, col)
+    prof = base.reset_index()
+
+    prof = prof.merge(_route_bucket_stats(f, sched_counts=sched_counts, route_sched=route_sched), on=keys, how="left")
     if sched_counts is not None and not sched_counts.empty:
-        prof = prof.merge(sched_counts[["service_date", "hour", "n_sched"]], on=keys, how="left")
+        if "route_id" in sched_counts.columns:
+            sc_plat = sched_counts.groupby(keys, sort=False)["n_sched"].sum().reset_index()
+        else:
+            sc_plat = sched_counts[["service_date", "hour", "n_sched"]]
+        prof = prof.merge(sc_plat, on=keys, how="left")
+    elif route_sched is not None and not route_sched.empty and "n_sched" in route_sched.columns:
+        sc_plat = route_sched.groupby(keys, sort=False)["n_sched"].sum().reset_index()
+        prof = prof.merge(sc_plat, on=keys, how="left")
     else:
         prof["n_sched"] = np.nan
     prof["hour"] = prof["hour"].astype(int)
@@ -179,7 +287,11 @@ def apply_coverage(prof: pd.DataFrame, intervals: list[tuple[float, float]] | No
 
 
 def summarize_profile(prof: pd.DataFrame) -> dict:
-    """Sample-weighted headline numbers for a set of profile rows."""
+    """Sample-weighted headline numbers for a set of profile rows.
+
+    Uses coverage-adjusted expected scheduled trains ``(n_sched * coverage_fraction).sum()``
+    when ``coverage_fraction`` is present, eliminating downward bias on partial-hour polls.
+    """
     if prof.empty:
         return {}
     w = prof["n_actual"].astype(float)
@@ -189,9 +301,23 @@ def summarize_profile(prof: pd.DataFrame) -> dict:
         m = v.notna() & w.notna()
         return float((v[m] * w[m]).sum() / w[m].sum()) if w[m].sum() > 0 else float("nan")
 
+    n_sched = pd.to_numeric(prof["n_sched"], errors="coerce") if "n_sched" in prof.columns else pd.Series(np.nan, index=prof.index)
+    if "coverage_fraction" in prof.columns:
+        cov = pd.to_numeric(prof["coverage_fraction"], errors="coerce")
+        valid = n_sched.notna() & cov.notna() & (cov > 0)
+        if "service_delivered" in prof.columns and prof["service_delivered"].notna().any():
+            valid = valid & prof["service_delivered"].notna()
+        eff_sched = float((n_sched[valid] * cov[valid]).sum())
+        obs_act = float(w[valid].sum())
+        service_delivered = float(obs_act / eff_sched) if eff_sched > 0 else float("nan")
+    else:
+        valid = n_sched.notna() & (n_sched > 0)
+        tot_sched = float(n_sched[valid].sum())
+        service_delivered = float(w[valid].sum() / tot_sched) if tot_sched > 0 else float("nan")
+
     return {
         "arrivals": int(w.sum()),
-        "service_delivered": float(prof["n_actual"].sum() / prof["n_sched"].sum()) if prof["n_sched"].sum() > 0 else float("nan"),
+        "service_delivered": service_delivered,
         "late_share": wmean("late_share"),
         "lateness_median_sec": wmean("lateness_median_sec"),
         "lateness_mean_sec": wmean("lateness_mean_sec"),
