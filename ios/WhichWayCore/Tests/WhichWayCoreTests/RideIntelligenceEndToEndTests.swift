@@ -836,4 +836,135 @@ final class RideIntelligenceEndToEndTests: XCTestCase {
         XCTAssertEqual(session.belief(leg: 1)?.bestTrain, "A_N|a1")
         XCTAssertTrue(session.belief(leg: 1)?.settled == true)
     }
+
+    func testScenario11_Leg1DepartureTimingAndLineFitPreventOffPlanExpressHijack() {
+        // Rider transfers onto planned local C_N at Jay St (settled by departure + position); an earlier off-plan
+        // express train left 3 minutes earlier while the rider was still walking/waiting. Even when the rider misses
+        // several local dwells, TrajectoryFilter (which now scores leg1DepartedTs + leg1LineFit + hierarchical prior)
+        // must keep the rider locked on the boarded local train rather than flipping to the earlier train.
+        let lagF = PlatformTiming.recordedLag(route: "F")
+        let lagC = PlatformTiming.recordedLag(route: "C")
+        let lagA = PlatformTiming.recordedLag(route: "A")
+
+        let fStops: [(Int, Double)] = [(0, t0 + 20 + lagF), (1, t0 + 140 + lagF), (2, t0 + 260 + lagF)]
+        // Earlier off-plan express left Jay St at t0+320 (pulls away t0+360) while rider was still waiting
+        let earlyExpStops: [(Int, Double)] = [(1, t0 + 320 + lagA), (2, t0 + 440 + lagA), (4, t0 + 700 + lagA), (5, t0 + 850 + lagA)]
+        // Planned local C left Jay St at t0+500 (pulls away t0+540) — actual boarded train!
+        let localCStops: [(Int, Double)] = [
+            (1, t0 + 500 + lagC), (2, t0 + 610 + lagC), (3, t0 + 720 + lagC),
+            (4, t0 + 830 + lagC), (5, t0 + 940 + lagC), (6, t0 + 1050 + lagC)
+        ]
+
+        let boardsAt: (Double) -> [String: LineBoard] = { t in
+            let f = self.makeTrain("f1", key: "F_N", stops: fStops, now: t, dwell: 40)
+            let a = self.makeTrain("a_early", key: "A_N", stops: earlyExpStops, now: t, dwell: 40)
+            let c = self.makeTrain("c_real", key: "C_N", stops: localCStops, now: t, dwell: 40)
+            return [
+                "F_N": self.board("F_N", [f].compactMap { $0 }, now: t),
+                "A_N": self.board("A_N", [a].compactMap { $0 }, now: t),
+                "C_N": self.board("C_N", [c].compactMap { $0 }, now: t)
+            ]
+        }
+
+        let leg0 = LegPlan(keys: ["F_N"], idx: ["F_N": (0, 2)], chosenKey: "F_N", chosenTrainId: "F_N|f1")
+        let leg1 = LegPlan(
+            keys: ["C_N"],
+            idx: ["C_N": (1, 6)],
+            chosenKey: "C_N",
+            chosenTrainId: "C_N|c_real",
+            platformKeys: ["A_N": 1],
+            walkSec: 0,
+            lineFit: ["A_N": 0.05]
+        )
+        var session = RideSession()
+        let start = TripTimeline(startTs: t0, startedBy: "hand", startDistanceM: 20, placeId: nil, originStation: "F23", destStation: "A32",
+                                 transferStation: "Jay St-MetroTech", legs: 2)
+        session.begin(start, distanceToOriginM: 20, legs: [leg0, leg1], now: t0)
+        session.observeBoards(boardsAt(t0), now: t0)
+
+        // Ride F to Jay St and alight at t0+280 -> now waiting at transfer on leg 1
+        let fCand = BoardingCandidate(trainId: "F_N|f1", key: "F_N", route: "F", boardTs: t0 + 20 + lagF, alightTs: t0 + 260 + lagF, stopsToAlight: 2,
+                                      chosen: true, onLeg: true, boardIdx: 0, alightIdx: 2, stopTs: [1: t0 + 140 + lagF, 2: t0 + 260 + lagF])
+        session.setOnTrain(fCand, now: t0 + 60)
+        session.observeBoards(boardsAt(t0 + 270), now: t0 + 270)
+        session.notOnTrain(now: t0 + 280)
+        XCTAssertEqual(session.currentLeg, 1)
+
+        // Wait on platform while a_early departs at t0+360, then board c_real at t0+540
+        var ts = t0 + 285
+        feedSegment(&session, ts: &ts, count: 255, step: 0.001, push: 0.005, shake: 0.008, boardsAt: boardsAt)
+        // Board c_real at t0+540, cruise through 2 missed dwells, then feel 2 stops at stops 4 and 5
+        feedSegment(&session, ts: &ts, count: 8, push: 0.090, shake: 0.032, boardsAt: boardsAt)
+        feedSegment(&session, ts: &ts, count: 280, push: 0.010, shake: 0.038, boardsAt: boardsAt) // 2 quiet dwells missed!
+        feedSegment(&session, ts: &ts, count: 24, push: 0.006, shake: 0.008, boardsAt: boardsAt) // stop 4 (~t0+830)
+        feedSegment(&session, ts: &ts, count: 8, push: 0.090, shake: 0.032, boardsAt: boardsAt)
+        feedSegment(&session, ts: &ts, count: 80, push: 0.010, shake: 0.036, boardsAt: boardsAt)
+        feedSegment(&session, ts: &ts, count: 24, push: 0.006, shake: 0.008, boardsAt: boardsAt) // stop 5 (~t0+940)
+        feedSegment(&session, ts: &ts, count: 8, push: 0.090, shake: 0.032, boardsAt: boardsAt)
+        session.observeBoards(boardsAt(ts), now: ts)
+
+        XCTAssertEqual(session.currentLeg, 1)
+        XCTAssertTrue(session.onTrain)
+        XCTAssertEqual(session.belief(leg: 1)?.bestTrain, "C_N|c_real", "Leg 1 departure timing and lineFit must prevent earlier off-plan express hijack")
+        XCTAssertEqual(session.belief(leg: 1)?.bestKey, "C_N")
+    }
+
+    func testScenario12_UnbackedPlatformShakeReanchorsToPlannedTrainDeparture() {
+        // Rider waits at origin for planned F_N; an off-plan G_N pulls out 40 s in and shakes the platform
+        // (shake-only pending departure, no push). Rider stays on the platform for 160 s until planned F_N
+        // actually arrives and pulls away with clear pushes (with full lettered-line feed lag).
+        // RideSession must re-anchor the pending departure onto F_N and never follow the phantom G_N!
+        let lagF = PlatformTiming.recordedLag(route: "F")
+        let lagG = PlatformTiming.recordedLag(route: "G")
+        let gAtPlat = t0 + 30.0  // pulls away at t0+70
+        let fAtPlat = t0 + 210.0 // pulls away at t0+250
+
+        let gStops: [(Int, Double)] = [(0, gAtPlat + lagG), (1, gAtPlat + 120 + lagG), (2, gAtPlat + 240 + lagG)]
+        let fStops: [(Int, Double)] = [(0, fAtPlat + lagF), (1, fAtPlat + 120 + lagF), (2, fAtPlat + 240 + lagF)]
+
+        let boardsAt: (Double) -> [String: LineBoard] = { t in
+            let g = self.makeTrain("g1", key: "G_N", stops: gStops, now: t, dwell: 40)
+            let f = self.makeTrain("f1", key: "F_N", stops: fStops, now: t, dwell: 40)
+            return [
+                "F_N": self.board("F_N", [f].compactMap { $0 }, now: t),
+                "G_N": self.board("G_N", [g].compactMap { $0 }, now: t)
+            ]
+        }
+
+        let leg0 = LegPlan(
+            keys: ["F_N"],
+            idx: ["F_N": (0, 2)],
+            chosenKey: "F_N",
+            chosenTrainId: "F_N|f1",
+            platformKeys: ["G_N": 0],
+            lineFit: ["G_N": 0.6]
+        )
+        var session = RideSession()
+        let start = TripTimeline(startTs: t0, startedBy: "gps", startDistanceM: 20, placeId: nil, originStation: "F23", destStation: "A41",
+                                 transferStation: nil, legs: 1)
+        session.begin(start, distanceToOriginM: 20, legs: [leg0], now: t0)
+        session.updateForecast(boardTs: fAtPlat + PlatformTiming.doorsOpenSec, arriveTs: fAtPlat + 300, now: t0)
+        session.observeBoards(boardsAt(t0), now: t0)
+
+        var ts = t0 + 1
+        // Stand quietly until G passes at t0+55, shaking the platform for 12 s (no push!) -> shake-only pending departure
+        feedSegment(&session, ts: &ts, count: 55, step: 0.001, push: 0.005, shake: 0.008, boardsAt: boardsAt)
+        feedSegment(&session, ts: &ts, count: 14, step: 0.001, push: 0.008, shake: 0.035, boardsAt: boardsAt)
+        XCTAssertTrue(session.onTrain)
+        XCTAssertTrue(session.tracker?.boardingPending == true, "Shake-only off-plan departure must remain pending")
+
+        // Still standing quietly on the platform until planned F_N pulls away at t0+250 (180 s after shake!)
+        feedSegment(&session, ts: &ts, count: 180, step: 0.001, push: 0.005, shake: 0.008, boardsAt: boardsAt)
+        // Now F_N pulls away with a clear sustained push, followed by a second push 18 s later (before feed lag clears!)
+        feedSegment(&session, ts: &ts, count: 7, step: 0.001, push: 0.095, shake: 0.032, boardsAt: boardsAt)
+        feedSegment(&session, ts: &ts, count: 12, step: 0.001, push: 0.012, shake: 0.036, boardsAt: boardsAt)
+        feedSegment(&session, ts: &ts, count: 7, step: 0.001, push: 0.088, shake: 0.034, boardsAt: boardsAt)
+        // Cruise through the 80 s lettered-line feed lag so F_N clears the boarding stop in the feed
+        feedSegment(&session, ts: &ts, count: 95, step: 0.001, push: 0.012, shake: 0.034, boardsAt: boardsAt)
+
+        XCTAssertTrue(session.onTrainShown, "Real planned F_N departure must settle once the feed lag clears")
+        XCTAssertEqual(session.belief(leg: 0)?.bestKey, "F_N", "Must re-anchor onto planned F_N rather than phantom G_N")
+        XCTAssertEqual(session.belief(leg: 0)?.bestTrain, "F_N|f1")
+        XCTAssertNil(session.lineToFollow(routeKeys: ["F_N"], now: ts, lastSwitchTs: -.infinity))
+    }
 }

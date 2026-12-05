@@ -203,6 +203,8 @@ struct RideMotionHMM: Equatable {
     private var recentSeconds: [BufferedSecond] = []         // capped at 240s
     private var nwPushWindow: [Double] = []                  // capped at 180 non-walking samples
     private var nwShakeWindow: [Double] = []                 // capped at 180 non-walking samples
+    private var sortedNwPush: [Double] = []                  // insertion-sorted mirror of nwPushWindow
+    private var sortedNwShake: [Double] = []                 // insertion-sorted mirror of nwShakeWindow
     private var stepFlagWindow: [Double] = []                // capped at 7
     private var pushWindow3: [Double] = []                   // capped at 3
     private var pushWindow5: [Double] = []                   // capped at 5
@@ -269,26 +271,26 @@ struct RideMotionHMM: Equatable {
 
     /// Current adaptive 25th-percentile non-walking push floor (g).
     var onlinePushP25: Double {
-        guard nwPushWindow.count >= 12 else { return 0.015 }
-        return max(0.008, Self.percentile(nwPushWindow, q: 0.25))
+        guard sortedNwPush.count >= 12 else { return 0.015 }
+        return max(0.008, Self.percentileSorted(sortedNwPush, q: 0.25))
     }
 
     /// Current adaptive 25th-percentile non-walking shake floor (g).
     var onlineShakeP25: Double {
-        guard nwShakeWindow.count >= 12 else { return 0.018 }
-        return max(0.008, Self.percentile(nwShakeWindow, q: 0.25))
+        guard sortedNwShake.count >= 12 else { return 0.018 }
+        return max(0.008, Self.percentileSorted(sortedNwShake, q: 0.25))
     }
 
     /// Current adaptive 50th-percentile non-walking shake level (g).
     var onlineShakeP50: Double {
-        guard nwShakeWindow.count >= 12 else { return 0.030 }
-        return max(0.012, Self.percentile(nwShakeWindow, q: 0.50))
+        guard sortedNwShake.count >= 12 else { return 0.030 }
+        return max(0.012, Self.percentileSorted(sortedNwShake, q: 0.50))
     }
 
     /// Current adaptive 60th-percentile non-walking shake level (g), used to reject cruising stretches.
     var onlineShakeP60: Double {
-        guard nwShakeWindow.count >= 12 else { return 0.035 }
-        return max(0.014, Self.percentile(nwShakeWindow, q: 0.60))
+        guard sortedNwShake.count >= 12 else { return 0.035 }
+        return max(0.014, Self.percentileSorted(sortedNwShake, q: 0.60))
     }
 
     /// Relative shake ceiling for a true station stop: strictly below cruising vibration regardless of duration.
@@ -411,8 +413,8 @@ struct RideMotionHMM: Equatable {
         Self.appendCapped(&stepFlagWindow, walking ? 1.0 : 0.0, cap: 7)
 
         if !walking {
-            Self.appendCapped(&nwPushWindow, effPush, cap: 180)
-            Self.appendCapped(&nwShakeWindow, shake, cap: 180)
+            Self.appendCappedSorted(&nwPushWindow, &sortedNwPush, effPush, cap: 180)
+            Self.appendCappedSorted(&nwShakeWindow, &sortedNwShake, shake, cap: 180)
         }
 
         // 2. Compute the 12 causal features (1:1 parity with pipeline/train_ride_model.py)
@@ -425,8 +427,8 @@ struct RideMotionHMM: Equatable {
         let stepMax5 = stepWindow5.max() ?? step
         let stepFrac7 = stepFlagWindow.reduce(0.0, +) / Double(max(1, stepFlagWindow.count))
 
-        let pFloor = nwPushWindow.count >= 12 ? max(0.008, Self.percentile(nwPushWindow, q: 0.25)) : 0.018
-        let sFloor = nwShakeWindow.count >= 12 ? max(0.008, Self.percentile(nwShakeWindow, q: 0.25)) : 0.018
+        let pFloor = sortedNwPush.count >= 12 ? max(0.008, Self.percentileSorted(sortedNwPush, q: 0.25)) : 0.018
+        let sFloor = sortedNwShake.count >= 12 ? max(0.008, Self.percentileSorted(sortedNwShake, q: 0.25)) : 0.018
         let pushRatio = min(12.0, max(0.0, pushMed3 / pFloor))
         let shakeRatio = min(12.0, max(0.0, shakeMed5 / sFloor))
 
@@ -843,6 +845,39 @@ struct RideMotionHMM: Equatable {
     private static func appendCapped<T>(_ buf: inout [T], _ value: T, cap: Int) {
         buf.append(value)
         if buf.count > cap { buf.removeFirst(buf.count - cap) }
+    }
+
+    private static func lowerBound(_ sorted: [Double], _ target: Double) -> Int {
+        var lo = 0
+        var hi = sorted.count
+        while lo < hi {
+            let mid = (lo + hi) >> 1
+            if sorted[mid] < target { lo = mid + 1 } else { hi = mid }
+        }
+        return lo
+    }
+
+    private static func appendCappedSorted(_ fifo: inout [Double], _ sorted: inout [Double], _ value: Double, cap: Int) {
+        if fifo.count >= cap {
+            let old = fifo.removeFirst()
+            let idx = lowerBound(sorted, old)
+            if idx < sorted.count && sorted[idx] == old {
+                sorted.remove(at: idx)
+            }
+        }
+        fifo.append(value)
+        let ins = lowerBound(sorted, value)
+        sorted.insert(value, at: ins)
+    }
+
+    private static func percentileSorted(_ s: [Double], q: Double) -> Double {
+        guard !s.isEmpty else { return 0.0 }
+        if s.count == 1 { return s[0] }
+        let pos = min(1.0, max(0.0, q)) * Double(s.count - 1)
+        let lo = Int(floor(pos))
+        let hi = min(s.count - 1, lo + 1)
+        let frac = pos - Double(lo)
+        return s[lo] + frac * (s[hi] - s[lo])
     }
 
     private static func median(_ values: [Double]) -> Double {

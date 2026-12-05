@@ -878,10 +878,14 @@ struct TripTracker {
         var dep = ts
         if i >= 1, timeline.events[i - 1].kind == .alighted { dep = max(dep, timeline.events[i - 1].ts) }
         guard dep != timeline.events[i].ts else { return }
+        let oldDep = timeline.events[i].ts
         let ride = rideCount - 1
         timeline.events[i].ts = dep
         stopTimes = stopTimes.filter { $0 >= dep }
         timeline.stopSpans.removeAll { $0.ride == ride && $0.start < dep }
+        if dep > oldDep {
+            motionHMM.dropStops(from: oldDep - 1.0, to: dep - 1.0)
+        }
         refineUntil = nil
         detector.assumeRiding(since: dep)
         motionState = detector.state

@@ -63,6 +63,7 @@ struct TrajectoryTransferOption: Equatable {
     var personalAbsAltitudeM: Double? = nil
     var leg1Candidates: [BoardingCandidate] = []
     var plannedLeg1Keys: Set<String> = []
+    var leg1LineFit: [String: Double] = [:]
 
     init(
         station: String,
@@ -73,7 +74,8 @@ struct TrajectoryTransferOption: Equatable {
         personalWalkSec: Double? = nil,
         personalAbsAltitudeM: Double? = nil,
         leg1Candidates: [BoardingCandidate] = [],
-        plannedLeg1Keys: Set<String> = []
+        plannedLeg1Keys: Set<String> = [],
+        leg1LineFit: [String: Double] = [:]
     ) {
         self.station = station
         self.leg0StopIdxByKey = leg0StopIdxByKey
@@ -84,6 +86,7 @@ struct TrajectoryTransferOption: Equatable {
         self.personalAbsAltitudeM = personalAbsAltitudeM
         self.leg1Candidates = leg1Candidates
         self.plannedLeg1Keys = plannedLeg1Keys
+        self.leg1LineFit = leg1LineFit
     }
 
     /// Convenience initializer when a single stop index applies across the Leg 0 line(s).
@@ -96,7 +99,8 @@ struct TrajectoryTransferOption: Equatable {
         personalWalkSec: Double? = nil,
         personalAbsAltitudeM: Double? = nil,
         leg1Candidates: [BoardingCandidate] = [],
-        plannedLeg1Keys: Set<String> = []
+        plannedLeg1Keys: Set<String> = [],
+        leg1LineFit: [String: Double] = [:]
     ) {
         self.init(
             station: station,
@@ -107,7 +111,8 @@ struct TrajectoryTransferOption: Equatable {
             personalWalkSec: personalWalkSec,
             personalAbsAltitudeM: personalAbsAltitudeM,
             leg1Candidates: leg1Candidates,
-            plannedLeg1Keys: plannedLeg1Keys
+            plannedLeg1Keys: plannedLeg1Keys,
+            leg1LineFit: leg1LineFit
         )
     }
 
@@ -122,6 +127,8 @@ struct TrajectoryTransferOption: Equatable {
 struct TrajectoryEvidence {
     var now: Double
     var leg0DepartedTs: Double? = nil
+    /// Known pull-away timestamp of Leg 1 when the rider has already boarded Leg 1 (used to score Leg 1 departure & position).
+    var leg1DepartedTs: Double? = nil
     var feltStops: [DetectedStationStop] = []
     var clearPushTimes: [Double] = []
     var walkBursts: [(startTs: Double, durationSec: Double)] = []
@@ -133,6 +140,8 @@ struct TrajectoryEvidence {
     var modeledStopWindows: [String: [Int: (p50: Double, lo: Double, hi: Double)]] = [:]
     /// Optional spatial coordinate lookup `(lineKey, stopIdx) -> (lat, lon)`.
     var stopCoordinate: ((String, Int) -> (lat: Double, lon: Double)?)? = nil
+    /// Platform line fit (`platformLineFit`) for Leg 0 candidates (e.g., 0.05 for lines leading away from the trip).
+    var leg0LineFit: [String: Double] = [:]
 }
 
 /// Scored hypothesis entry inside `TrajectoryPosterior`.
@@ -184,8 +193,9 @@ struct TrajectoryFilter {
     var defaultStopSigmaSec: Double = 45.0
     var minStopSigmaSec: Double = 30.0
     var stopMatchFloor: Double = 0.015
-    /// Moderate penalty for skipping an expected past stop (sensors can miss a quiet dwell).
-    var missedStopLogPenalty: Double = -0.65
+    /// Moderate penalty for skipping an expected past stop (`exp(-0.55) ≈ 0.58`, calibrated to HMM stop recall so
+    /// on-corridor express vs local separates cleanly while `lineFit` prevents off-corridor expresses from hijacking locals).
+    var missedStopLogPenalty: Double = -0.55
     /// Strong penalty for an extra felt stop a candidate train does not make (separates express vs local).
     var extraFeltStopLogPenalty: Double = -3.80
     var departureSigmaSec: Double = 40.0
@@ -344,8 +354,15 @@ struct TrajectoryFilter {
         if let l1 = leg1 {
             if l1.trainId == leg0.trainId { return -Double.infinity }
             let pull = expectedPullAwayTs(for: l1, evidence: evidence)
-            guard pull >= offTs + minXfer, pull <= evidence.now + 35.0 else {
-                return -Double.infinity
+            if let dep1 = evidence.leg1DepartedTs {
+                // When Leg 1 pull-away is already observed, keep lag-tolerant causal bounds so departure likelihood discriminates cleanly.
+                guard pull >= offTs - 45.0, pull <= max(evidence.now, dep1) + 90.0 else {
+                    return -Double.infinity
+                }
+            } else {
+                guard pull >= offTs + minXfer, pull <= evidence.now + 35.0 else {
+                    return -Double.infinity
+                }
             }
             leg1PullAway = pull
         }
@@ -426,7 +443,7 @@ struct TrajectoryFilter {
             }
 
             // Post-transfer stop alignment on Leg 1
-            let postStart = max(offTs + 25.0, pull - 15.0)
+            let postStart = evidence.leg1DepartedTs.map { max(offTs + 15.0, $0 - 15.0) } ?? max(offTs + 25.0, pull - 15.0)
             logL += stopSequenceLogLikelihood(
                 feltStops: evidence.feltStops,
                 candidate: l1,
@@ -437,12 +454,17 @@ struct TrajectoryFilter {
                 evidence: evidence
             )
 
-            // Post-transfer pull-away push corroboration when push timestamps are provided
-            let postPushes = evidence.clearPushTimes.filter { $0 >= offTs - 5.0 }
-            if !postPushes.isEmpty {
-                let nearestPushErr = postPushes.map { abs($0 - pull) }.min() ?? Double.infinity
-                let pLike = 0.12 + 0.88 * exp(-0.5 * pow(nearestPushErr / 35.0, 2))
-                logL += log(pLike)
+            // Post-transfer departure corroboration: exact Leg 1 departure & position likelihood when known,
+            // else nearest post-transfer clear push when inferring an unobserved transfer.
+            if let dep1 = evidence.leg1DepartedTs {
+                logL += departureLogLikelihood(for: l1, allCandidates: option.leg1Candidates, depTs: dep1, evidence: evidence)
+            } else {
+                let postPushes = evidence.clearPushTimes.filter { $0 >= offTs - 5.0 }
+                if !postPushes.isEmpty {
+                    let nearestPushErr = postPushes.map { abs($0 - pull) }.min() ?? Double.infinity
+                    let pLike = 0.12 + 0.88 * exp(-0.5 * pow(nearestPushErr / 35.0, 2))
+                    logL += log(pLike)
+                }
             }
         } else {
             // Waiting at transfer platform: post-transfer station stops or train pushes contradict still waiting
@@ -568,6 +590,9 @@ struct TrajectoryFilter {
         func leg0PlanLogPrior(_ c: BoardingCandidate) -> Double {
             var p = c.onLeg ? 0.0 : (c.samePlatform ? -0.35 : -1.60)
             if c.chosen { p += 0.35 }
+            if !c.onLeg, let fit = evidence.leg0LineFit[c.key] {
+                p += log(max(0.05, min(1.0, fit)))
+            }
             return p
         }
 
@@ -619,7 +644,14 @@ struct TrajectoryFilter {
         case .transferred(let leg0, let station, _, _, let leg1, let isPlanned):
             var base = leg0PlanLogPrior(leg0) + (isPlanned ? 0.0 : -0.60)
             if let opt = transferOption, !opt.plannedLeg1Keys.isEmpty {
-                base += opt.plannedLeg1Keys.contains(leg1.key) ? 0.20 : -0.50
+                if opt.plannedLeg1Keys.contains(leg1.key) {
+                    base += 0.20
+                } else {
+                    base += leg1.samePlatform ? -0.50 : -1.60
+                    if let fit = opt.leg1LineFit[leg1.key] {
+                        base += log(max(0.05, min(1.0, fit)))
+                    }
+                }
             } else if leg1.chosen {
                 base += 0.20
             }
@@ -635,20 +667,21 @@ struct TrajectoryFilter {
     // MARK: - Departure Evidence Helper
 
     private func departureLogLikelihood(
-        for leg0: BoardingCandidate,
-        allLeg0: [BoardingCandidate],
+        for cand: BoardingCandidate,
+        allCandidates: [BoardingCandidate],
+        depTs: Double?,
         evidence: TrajectoryEvidence
     ) -> Double {
-        guard let depTs = evidence.leg0DepartedTs else { return 0.0 }
-        let expPull = expectedPullAwayTs(for: leg0, evidence: evidence)
-        let sigma = leg0.atOrigin ? terminalDepartureSigmaSec : departureSigmaSec
+        guard let depTs = depTs else { return 0.0 }
+        let expPull = expectedPullAwayTs(for: cand, evidence: evidence)
+        let sigma = cand.atOrigin ? terminalDepartureSigmaSec : departureSigmaSec
         let dt = depTs - expPull
         let like = departureFloor + (1.0 - departureFloor) * exp(-0.5 * (dt / sigma) * (dt / sigma))
         var logL = log(like) + log(departureSigmaSec / sigma)
 
-        let hasPositions = allLeg0.contains { $0.stoppedAtBoardTs != nil }
+        let hasPositions = allCandidates.contains { $0.stoppedAtBoardTs != nil }
         if hasPositions {
-            if let stoppedAt = leg0.stoppedAtBoardTs {
+            if let stoppedAt = cand.stoppedAtBoardTs {
                 let pLike = 0.30 + 0.70 * exp(-0.5 * pow(max(0.0, depTs - stoppedAt - 15.0) / 60.0, 2))
                 logL += log(pLike)
             } else {
@@ -679,7 +712,7 @@ struct TrajectoryFilter {
 
         // 2. Leg 0, Stayed-On, Waiting-At-Transfer, and Transferred hypotheses
         for leg0 in leg0Candidates {
-            let depLogL = departureLogLikelihood(for: leg0, allLeg0: leg0Candidates, evidence: evidence)
+            let depLogL = departureLogLikelihood(for: leg0, allCandidates: leg0Candidates, depTs: evidence.leg0DepartedTs, evidence: evidence)
 
             // Determine whether leg0 has passed the planned transfer station
             var passedPlanned: (station: String, idx: Int, offTs: Double)? = nil
@@ -769,7 +802,8 @@ struct TrajectoryFilter {
                     raw.append((waitXfer, logW))
                 }
 
-                // Transferred onto each causally feasible Leg 1 candidate
+                // Transferred onto each causally feasible Leg 1 candidate (hierarchical prior split across feasible trains)
+                var feasibleXfer: [(hypothesis: TrajectoryHypothesis, logWeight: Double)] = []
                 for leg1 in opt.leg1Candidates where leg1.trainId != leg0.trainId {
                     let xferLike = transferLogLikelihood(
                         leg0: leg0,
@@ -792,7 +826,13 @@ struct TrajectoryFilter {
                         + depLogL
                         + xferLike
                         + gpsLogLikelihood(for: hyp, evidence: evidence)
-                    raw.append((hyp, logW))
+                    feasibleXfer.append((hyp, logW))
+                }
+                if !feasibleXfer.isEmpty {
+                    let splitNorm = log(Double(feasibleXfer.count))
+                    for item in feasibleXfer {
+                        raw.append((item.hypothesis, item.logWeight - splitNorm))
+                    }
                 }
             }
         }

@@ -364,7 +364,8 @@ struct DepartureLog: Equatable {
             if onLegOnly, !e.onLeg { if (e.progressIdx ?? e.boardIdx) <= e.boardIdx { waiting = true }; continue }
             let passed = (e.progressIdx ?? e.boardIdx) > e.boardIdx
             if passed, e.samePlatform, abs(PlatformTiming.pullsAway(e.boardTs, route: e.route) - ts) <= windowSec { left = true }
-            if passed, e.samePlatform, let l = e.listedTs, let p = e.passedTs, l >= ts - windowSec, p >= ts - 30,
+            if passed, e.samePlatform, PlatformTiming.pullsAway(e.boardTs, route: e.route) <= ts + windowSec,
+               let l = e.listedTs, let p = e.passedTs, l >= ts - windowSec, p >= ts - 30,
                p <= ts + PlatformTiming.recordedLag(route: e.route) + windowSec { left = true }
             if !passed { waiting = true }
         }

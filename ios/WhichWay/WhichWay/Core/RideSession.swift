@@ -806,6 +806,32 @@ struct RideSession {
         guard t.boardingPending, let lg = platformLog(leg) else { return }
         let v = lg.judgePullAway(at: dep, now: now)
         if v == .noTrain { withdrawPullAway(leg: leg); return }
+        // Re-anchor an unbacked shake-only pending departure: if no planned train left at `dep`, no sustained push
+        // occurred within 90 s of `dep`, and the first real push arrives right as a planned train actually leaves
+        // the platform, then `dep` was a platform shake (e.g., another line passing) and `p1` is the true pull-away.
+        // If the live feed has not been polled since `p1` yet, hold backing for up to one poll cycle so the real
+        // planned departure can be seen instead of promoting the stale platform shake on a burst of pushes at `p1`.
+        if v != .backed,
+           let p1 = t.pushRuns.first(where: { $0 > dep + 15.0 && $0 <= now }),
+           p1 - dep >= 90.0 {
+            let hadPushAtDep = t.pushRuns.contains { abs($0 - dep) <= 10.0 }
+            if !hadPushAtDep || p1 - dep >= 120.0 {
+                if lg.judgePullAway(at: p1, now: now) == .backed {
+                    tracker?.moveDeparture(to: p1)
+                    departureChecked.remove(leg)
+                    motionUnconfirmed.remove(leg)
+                    departedTs[leg] = p1
+                    reread(leg)
+                    tracker?.backBoarding()
+                    return
+                }
+                let planRoute = legs[leg].chosenKey.map { String($0.split(separator: "_").first ?? "") } ?? ""
+                let lagWait = max(35.0, PlatformTiming.recordedLag(route: planRoute) + 15.0)
+                if lg.lastPollTs > 0, lg.lastPollTs < p1 + lagWait, now - p1 < lagWait + 20.0 {
+                    return
+                }
+            }
+        }
         // Backed by the feed (a train of the leg's lines left then), by the ride itself (pushes after the pull-away), or
         // by the walk-off or a fix matching the train. Another line's train leaving the platform is not enough (Nov 5 at
         // 4 Av-9 St: the G left three minutes before the rider's F), nor the feed falling quiet, nor stops "felt" on a
@@ -1523,6 +1549,11 @@ struct RideSession {
 
         let cur = belief(leg: leg)
         guard cur == nil || !cur!.settled || cur!.bestTrain != winner.trainId else { return }
+        // Without GPS corroboration, missed quiet dwells alone must not flip an already high-confidence
+        // settled on-plan ride onto an off-plan line (e.g., local F onto express B/D).
+        if !hasGps, !winner.onLeg, let c = cur, c.settled, c.confidence >= 0.85, c.bestKey == legs[leg].chosenKey {
+            return
+        }
 
         var ev = (cur?.evidence ?? ["departure"]).filter { $0 != "trajectory" }
         ev.append("trajectory")
@@ -1540,6 +1571,121 @@ struct RideSession {
         }
     }
 
+    private func prunedLeg0Candidates(_ cands: [BoardingCandidate], depTs: Double?, chosenTrainId: String?, keepId: String?, limit: Int = 6) -> [BoardingCandidate] {
+        guard cands.count > limit else { return cands }
+        let ref = depTs ?? lastNow ?? 0
+        var kept: [BoardingCandidate] = []
+        var seen: Set<String> = []
+        for must in [keepId, chosenTrainId].compactMap({ $0 }) {
+            if let c = cands.first(where: { $0.trainId == must }), seen.insert(c.trainId).inserted {
+                kept.append(c)
+            }
+        }
+        let sorted = cands.sorted {
+            let da = abs(PlatformTiming.pullsAway($0.boardTs, route: $0.route) - ref)
+            let db = abs(PlatformTiming.pullsAway($1.boardTs, route: $1.route) - ref)
+            return da != db ? da < db : $0.trainId < $1.trainId
+        }
+        for c in sorted where kept.count < limit {
+            if seen.insert(c.trainId).inserted { kept.append(c) }
+        }
+        return kept
+    }
+
+    private func prunedLeg1Candidates(_ cands: [BoardingCandidate], earliestTs: Double, now: Double, chosenTrainId: String?, limit: Int = 8) -> [BoardingCandidate] {
+        let lo = earliestTs - 90.0
+        let hi = max(now + 360.0, earliestTs + 1500.0)
+        let filtered = cands.filter { c in
+            let dep = PlatformTiming.pullsAway(c.boardTs, route: c.route)
+            return (dep >= lo && dep <= hi) || c.trainId == chosenTrainId
+        }
+        let pool = filtered.isEmpty ? cands : filtered
+        guard pool.count > limit else { return pool }
+        var kept: [BoardingCandidate] = []
+        var seen: Set<String> = []
+        if let cid = chosenTrainId, let c = pool.first(where: { $0.trainId == cid }), seen.insert(c.trainId).inserted {
+            kept.append(c)
+        }
+        let sorted = pool.sorted {
+            let da = abs(PlatformTiming.pullsAway($0.boardTs, route: $0.route) - now)
+            let db = abs(PlatformTiming.pullsAway($1.boardTs, route: $1.route) - now)
+            return da != db ? da < db : $0.trainId < $1.trainId
+        }
+        for c in sorted where kept.count < limit {
+            if seen.insert(c.trainId).inserted { kept.append(c) }
+        }
+        return kept
+    }
+
+    private struct MarginalTransferChoice {
+        var station: String
+        var isPlanned: Bool
+        var totalProb: Double
+        var bestLeg0: BoardingCandidate
+        var bestLeg1: BoardingCandidate
+        var offTs: Double
+    }
+
+    private func marginalizedTransferChoices(_ post: TrajectoryPosterior) -> (stayProb: Double, byStation: [MarginalTransferChoice]) {
+        var stayProb = 0.0
+        var stationTotal: [String: Double] = [:]
+        var stationPlanned: [String: Bool] = [:]
+        var stationBestPair: [String: (prob: Double, leg0: BoardingCandidate, leg1: BoardingCandidate, offTs: Double)] = [:]
+        var stationLeg1Mass: [String: [String: Double]] = [:]
+        var stationLeg1Cand: [String: [String: (leg0: BoardingCandidate, leg1: BoardingCandidate, offTs: Double, pairProb: Double)]] = [:]
+
+        for item in post.hypotheses {
+            switch item.hypothesis {
+            case .waitingAtOrigin, .leg0, .stayedOn:
+                stayProb += item.probability
+            case let .transferred(leg0, station, _, offTs, leg1, isPlanned):
+                stationTotal[station, default: 0.0] += item.probability
+                stationPlanned[station] = (stationPlanned[station] ?? false) || isPlanned
+                stationLeg1Mass[station, default: [:]][leg1.trainId, default: 0.0] += item.probability
+                let cur = stationLeg1Cand[station]?[leg1.trainId]
+                if cur == nil || item.probability > cur!.pairProb {
+                    stationLeg1Cand[station, default: [:]][leg1.trainId] = (leg0, leg1, offTs, item.probability)
+                }
+                if let bp = stationBestPair[station] {
+                    if item.probability > bp.prob { stationBestPair[station] = (item.probability, leg0, leg1, offTs) }
+                } else {
+                    stationBestPair[station] = (item.probability, leg0, leg1, offTs)
+                }
+            case .waitingAtTransfer:
+                break
+            }
+        }
+
+        var choices: [MarginalTransferChoice] = []
+        for (st, tot) in stationTotal {
+            // Pick leg1 with highest marginalized posterior mass at this station
+            let bestTrainId = stationLeg1Mass[st]?.max(by: { a, b in
+                abs(a.value - b.value) > 1e-12 ? a.value < b.value : a.key > b.key
+            })?.key
+            if let tid = bestTrainId, let meta = stationLeg1Cand[st]?[tid] {
+                choices.append(MarginalTransferChoice(
+                    station: st,
+                    isPlanned: stationPlanned[st] ?? false,
+                    totalProb: tot,
+                    bestLeg0: meta.leg0,
+                    bestLeg1: meta.leg1,
+                    offTs: meta.offTs
+                ))
+            } else if let bp = stationBestPair[st] {
+                choices.append(MarginalTransferChoice(
+                    station: st,
+                    isPlanned: stationPlanned[st] ?? false,
+                    totalProb: tot,
+                    bestLeg0: bp.leg0,
+                    bestLeg1: bp.leg1,
+                    offTs: bp.offTs
+                ))
+            }
+        }
+        choices.sort { $0.totalProb != $1.totalProb ? $0.totalProb > $1.totalProb : $0.station < $1.station }
+        return (stayProb, choices)
+    }
+
     private mutating func evaluateTrajectory(now: Double) {
         guard let t = tracker, t.phase != .arrived else { return }
         let leg = t.timeline.legsRidden
@@ -1547,10 +1693,11 @@ struct RideSession {
         let tf = trajectoryFilter
 
         if leg == 0 {
+            let dep0 = departedTs[0] ?? t.ride(0)?.departedTs
             var leg0Cands: [BoardingCandidate]
             if let existing = candidates[0], !existing.isEmpty {
                 leg0Cands = log.refreshed(existing)
-            } else if let dep = departedTs[0] ?? t.ride(0)?.departedTs {
+            } else if let dep = dep0 {
                 leg0Cands = log.candidates(departedTs: dep, windowSec: inference.departureWindowSec, chosenTrainId: legs[0].chosenTrainId)
             } else {
                 leg0Cands = log.allCandidates(chosenTrainId: legs[0].chosenTrainId)
@@ -1558,13 +1705,18 @@ struct RideSession {
             if let bc = boardedCandidate, !leg0Cands.contains(where: { $0.trainId == bc.trainId }) {
                 leg0Cands.append(bc)
             }
+            leg0Cands = prunedLeg0Candidates(leg0Cands, depTs: dep0, chosenTrainId: legs[0].chosenTrainId, keepId: boardedCandidate?.trainId)
             guard !leg0Cands.isEmpty else { lastTrajectory = nil; return }
 
+            let earliestXfer = dep0 ?? t.timeline.startTs
             var transferOptions: [TrajectoryTransferOption] = []
             var allLeg1Pools: [[BoardingCandidate]] = []
 
             if legs.count > 1 {
-                let plannedLeg1 = transferLog.allCandidates(chosenTrainId: legs[1].chosenTrainId)
+                let plannedLeg1 = prunedLeg1Candidates(
+                    transferLog.allCandidates(chosenTrainId: legs[1].chosenTrainId),
+                    earliestTs: earliestXfer, now: now, chosenTrainId: legs[1].chosenTrainId
+                )
                 allLeg1Pools.append(plannedLeg1)
                 var stopByKey: [String: Int] = [:]
                 for (k, sp) in legs[0].idx { stopByKey[k] = sp.to }
@@ -1575,12 +1727,14 @@ struct RideSession {
                     plannedWalkSec: legs[1].walkSec,
                     isPlanned: true,
                     leg1Candidates: plannedLeg1,
-                    plannedLeg1Keys: Set(legs[1].keys)
+                    plannedLeg1Keys: Set(legs[1].keys),
+                    leg1LineFit: legs[1].lineFit
                 ))
             }
 
             for ch in earlyTransferCandidates where ch.option.legs.count > 1 {
-                let eCands = earlyTransferLogs[ch.stationName]?.allCandidates(chosenTrainId: nil) ?? []
+                let eRaw = earlyTransferLogs[ch.stationName]?.allCandidates(chosenTrainId: nil) ?? []
+                let eCands = prunedLeg1Candidates(eRaw, earliestTs: earliestXfer, now: now, chosenTrainId: nil)
                 allLeg1Pools.append(eCands)
                 var stopByKey: [String: Int] = ["*": ch.stopIdx]
                 for (k, sp) in ch.option.legs[0].idx { stopByKey[k] = sp.to }
@@ -1598,7 +1752,7 @@ struct RideSession {
             let modeled = buildModeledWindows(candidates: [leg0Cands] + allLeg1Pools, tf: tf, lagOffsetSec: calibrator.lagOffsetSec)
             let evidence = TrajectoryEvidence(
                 now: now,
-                leg0DepartedTs: departedTs[0] ?? t.ride(0)?.departedTs,
+                leg0DepartedTs: dep0,
                 feltStops: t.detectedStationStops,
                 clearPushTimes: t.pushRunsClear,
                 walkBursts: t.walkBursts,
@@ -1607,18 +1761,22 @@ struct RideSession {
                 personalPrior: corridorPrior,
                 lagOffsetSec: calibrator.lagOffsetSec,
                 modeledStopWindows: modeled,
-                stopCoordinate: stopCoordinate
+                stopCoordinate: stopCoordinate,
+                leg0LineFit: legs[0].lineFit
             )
             let post = tf.evaluate(leg0Candidates: leg0Cands, transferOptions: transferOptions, evidence: evidence)
             lastTrajectory = post
 
             guard t.onTrain, !t.boardingPending else { return }
 
-            // Action 2: Automatic Planned Transfer Hand-Off
+            let (stayProb, xferChoices) = marginalizedTransferChoices(post)
+
+            // Action 2: Automatic Planned Transfer Hand-Off (marginalized across Leg 0/Leg 1 pairs)
             if legs.count > 1, !handSet.contains(1), stayedOn?.leg != 0,
-               case let .transferred(_, _, _, offTs, leg1, isPlanned) = post.bestHypothesis,
-               isPlanned,
-               post.confidence >= 0.72, post.marginOverRunnerUp >= 0.25 {
+               let plannedChoice = xferChoices.first(where: { $0.isPlanned }),
+               plannedChoice.totalProb >= 0.62, (plannedChoice.totalProb - stayProb) >= 0.22 {
+                let offTs = plannedChoice.offTs
+                let leg1 = plannedChoice.bestLeg1
                 let postPush = t.pushRunsClear.contains { $0 >= offTs + 15.0 }
                 let postStop = t.detectedStationStops.contains { $0.startTs >= offTs + 25.0 }
                 if postPush || postStop {
@@ -1631,21 +1789,21 @@ struct RideSession {
                 }
             }
 
-            // Action 3: Automatic Early Transfer Hand-Off
+            // Action 3: Automatic Early Transfer Hand-Off (marginalized across Leg 0/Leg 1 pairs)
             if !handSet.contains(0),
-               case let .transferred(leg0, station, _, offTs, leg1, isPlanned) = post.bestHypothesis,
-               !isPlanned,
-               post.confidence >= 0.78, post.marginOverRunnerUp >= 0.30,
-               let ch = earlyTransferCandidates.first(where: { $0.stationName == station }) {
+               let earlyChoice = xferChoices.first(where: { !$0.isPlanned }),
+               earlyChoice.totalProb >= 0.70, (earlyChoice.totalProb - stayProb) >= 0.25,
+               let ch = earlyTransferCandidates.first(where: { $0.stationName == earlyChoice.station }) {
+                let offTs = earlyChoice.offTs
+                let leg1 = earlyChoice.bestLeg1
                 let postStops = t.detectedStationStops.filter { $0.startTs >= offTs + 25.0 }.count
                 let postPushes = t.pushRunsClear.filter { $0 >= offTs + 15.0 }.count
-                let gpsOk = gpsCorroboratesTransfer(leg1: leg1, leg0: leg0, after: offTs, fixes: t.recentFixes, tf: tf, evidence: evidence)
+                let gpsOk = gpsCorroboratesTransfer(leg1: leg1, leg0: earlyChoice.bestLeg0, after: offTs, fixes: t.recentFixes, tf: tf, evidence: evidence)
                 if postStops >= 1 || postPushes >= 2 || gpsOk {
                     let leg1Dep = PlatformTiming.pullsAway(leg1.boardTs, route: leg1.route)
                     recordTransferAltitude(from: t.altitudeShifts, around: offTs, upTo: max(now, leg1Dep))
-                    let earlyStationLog = earlyTransferLogs[station] ?? DepartureLog()
+                    let earlyStationLog = earlyTransferLogs[earlyChoice.station] ?? DepartureLog()
                     takeChange(ch, alightTs: offTs, now: now, waiting: false)
-                    // Switch Leg 1's active departure log to the early-change station's log (not the old planned transferLog!)
                     prevLog = log
                     log = earlyStationLog
                     transferLog = DepartureLog()
@@ -1659,7 +1817,7 @@ struct RideSession {
             // Action 1: Refining Leg 0 belief with multi-stop / GPS trajectory evidence
             switch post.bestHypothesis {
             case .leg0, .stayedOn:
-                let depTs = departedTs[0] ?? t.ride(0)?.departedTs ?? -Double.infinity
+                let depTs = dep0 ?? -Double.infinity
                 refineBeliefFromTrajectory(leg: 0, trainProbs: post.leg0TrainProbs, pool: leg0Cands, depTs: depTs, now: now)
             default:
                 break
@@ -1673,13 +1831,14 @@ struct RideSession {
         for c in log.allCandidates(chosenTrainId: legs[leg].chosenTrainId) { leg1Map[c.trainId] = c }
         for c in log.refreshed(candidates[leg] ?? []) { leg1Map[c.trainId] = c }
         if let bc = boardedCandidate { leg1Map[bc.trainId] = bc }
-        let leg1Cands = excludingTrainLeft(
+        let alightTs = lastAlight?.ts ?? t.ride(leg - 1)?.alightedTs
+        let leg1All = excludingTrainLeft(
             leg1Map.values.sorted { $0.boardTs != $1.boardTs ? $0.boardTs < $1.boardTs : $0.trainId < $1.trainId },
             leftTrainId: prevTrainId
         )
+        let leg1Cands = prunedLeg1Candidates(leg1All, earliestTs: alightTs ?? t.timeline.startTs, now: now, chosenTrainId: legs[leg].chosenTrainId, limit: 10)
         guard !leg1Cands.isEmpty else { lastTrajectory = nil; return }
 
-        let alightTs = lastAlight?.ts ?? t.ride(leg - 1)?.alightedTs
         let leg0CandRaw: BoardingCandidate? = {
             if let id = prevTrainId {
                 if let e = prevLog.entry(id) { return e }
@@ -1706,12 +1865,14 @@ struct RideSession {
                 plannedWalkSec: legs[leg].walkSec,
                 isPlanned: true,
                 leg1Candidates: leg1Cands,
-                plannedLeg1Keys: Set(legs[leg].keys)
+                plannedLeg1Keys: Set(legs[leg].keys),
+                leg1LineFit: legs[leg].lineFit
             )
             let modeled = buildModeledWindows(candidates: [[l0], leg1Cands], tf: tf, lagOffsetSec: calibrator.lagOffsetSec)
             let evidence = TrajectoryEvidence(
                 now: now,
                 leg0DepartedTs: departedTs[leg - 1] ?? t.ride(leg - 1)?.departedTs,
+                leg1DepartedTs: t.onTrain ? (departedTs[leg] ?? t.ride(leg)?.departedTs) : nil,
                 feltStops: t.detectedStationStops,
                 clearPushTimes: t.pushRunsClear,
                 walkBursts: t.walkBursts,
@@ -1720,7 +1881,8 @@ struct RideSession {
                 personalPrior: corridorPrior,
                 lagOffsetSec: calibrator.lagOffsetSec,
                 modeledStopWindows: modeled,
-                stopCoordinate: stopCoordinate
+                stopCoordinate: stopCoordinate,
+                leg0LineFit: legs[leg - 1].lineFit
             )
             let post = tf.evaluate(leg0Candidates: [l0], transferOptions: [xferOpt], evidence: evidence)
             lastTrajectory = post
@@ -1729,10 +1891,12 @@ struct RideSession {
                 let floorTs = max(offTs, notOnTrainFloorTs[leg] ?? -Double.infinity)
                 let postPushes = t.pushRunsClear.filter { $0 >= floorTs + 15.0 }
                 let postStops = t.detectedStationStops.filter { $0.startTs >= floorTs + 25.0 }
+                let (_, xferChoices) = marginalizedTransferChoices(post)
                 if (postPushes.count >= 2 || postStops.count >= 1),
-                   case let .transferred(_, _, _, _, leg1, _) = post.bestHypothesis,
-                   post.confidence >= 0.72, post.marginOverRunnerUp >= 0.25,
-                   leg1.trainId != prevTrainId {
+                   let topXfer = xferChoices.first,
+                   topXfer.totalProb >= 0.55,
+                   topXfer.bestLeg1.trainId != prevTrainId {
+                    let leg1 = topXfer.bestLeg1
                     let leg1Dep = PlatformTiming.pullsAway(leg1.boardTs, route: leg1.route)
                     if leg1Dep >= offTs + stepOnSec {
                         recordTransferAltitude(from: t.altitudeShifts, around: offTs, upTo: max(now, leg1Dep))
@@ -1757,7 +1921,8 @@ struct RideSession {
                 personalPrior: corridorPrior,
                 lagOffsetSec: calibrator.lagOffsetSec,
                 modeledStopWindows: modeled,
-                stopCoordinate: stopCoordinate
+                stopCoordinate: stopCoordinate,
+                leg0LineFit: legs[leg].lineFit
             )
             let post = tf.evaluate(leg0Candidates: leg1Cands, transferOptions: [], evidence: evidence)
             lastTrajectory = post
@@ -1765,9 +1930,10 @@ struct RideSession {
             if !t.onTrain, !handSet.contains(leg) {
                 let postPushes = t.pushRunsClear.filter { $0 >= floorTs + 15.0 }
                 let postStops = t.detectedStationStops.filter { $0.startTs >= floorTs + 25.0 }
+                let topEntry = post.leg0TrainProbs.max { a, b in abs(a.value - b.value) > 1e-12 ? a.value < b.value : a.key > b.key }
                 if (postPushes.count >= 2 || postStops.count >= 1),
-                   case let .leg0(leg1) = post.bestHypothesis,
-                   post.confidence >= 0.72, post.marginOverRunnerUp >= 0.25,
+                   let top = topEntry, top.value >= 0.50,
+                   let leg1 = leg1Cands.first(where: { $0.trainId == top.key }),
                    leg1.trainId != prevTrainId {
                     let leg1Dep = PlatformTiming.pullsAway(leg1.boardTs, route: leg1.route)
                     if alightTs.map({ leg1Dep >= $0 + stepOnSec }) ?? true {
