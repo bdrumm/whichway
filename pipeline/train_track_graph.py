@@ -60,11 +60,11 @@ from .features_duckdb import MultiPickGTFS, build_features_duckdb, load_feature_
 log = logging.getLogger("train_track_graph")
 
 
-def _sample_whole_trips(df: pd.DataFrame, cap: int) -> pd.DataFrame:
+def _sample_whole_trips(df: pd.DataFrame, cap: int, hash_key: str = "tg_cap_salt_0001") -> pd.DataFrame:
     if cap <= 0 or len(df) <= cap or "trip_key" not in df.columns:
         return df
     share = cap / float(len(df))
-    h = pd.util.hash_pandas_object(df["trip_key"], index=False).values % 10_000
+    h = pd.util.hash_pandas_object(df["trip_key"], index=False, hash_key=hash_key).values % 10_000
     return df[h < max(1, int(share * 10_000))].copy()
 
 
@@ -308,7 +308,7 @@ def main(argv=None) -> int:
             cols = [c for c in sorted(want_cols) if c in avail]
             df_d = pd.read_parquet(p, columns=cols)
             if args.sample < 1.0 and d_part < val_or_test and len(df_d) and "trip_key" in df_d.columns:
-                h = pd.util.hash_pandas_object(df_d["trip_key"], index=False).values % 10_000
+                h = pd.util.hash_pandas_object(df_d["trip_key"], index=False, hash_key="tg_trn_salt_0001").values % 10_000
                 df_d = df_d[h < max(1, int(args.sample * 10_000))]
             if len(df_d):
                 frames.append(df_d)
