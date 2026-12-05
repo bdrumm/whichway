@@ -444,6 +444,7 @@ def main(argv=None) -> int:
     ap.add_argument("--data-dir", default=str(lib.DEFAULT_DATA_DIR))
     ap.add_argument("--lake", default=None, help="train from the local lake (data/lake, see pipeline.lake) instead of the data branch and the store")
     ap.add_argument("--features-dir", default=None, help="read prebuilt DuckDB float32 Parquet feature partitions (day=YYYY-MM-DD/rows.parquet)")
+    ap.add_argument("--collector-features-dir", default=None, help="optional prebuilt collector DuckDB feature partitions for collector eval & Stage 2 fusion")
     ap.add_argument("--db", default="data/mta.sqlite")
     ap.add_argument("--gtfs", default="data/gtfs_subway.zip")
     ap.add_argument("--gtfs-cache", default="data/gtfs", help="multi-pick GTFS cache directory (uses covering pick per day)")
@@ -574,6 +575,9 @@ def main(argv=None) -> int:
              model.card["evaluation"].get("mae_model", float("nan")),
              model.card["evaluation"].get("mae_schedule", float("nan")),
              model.card["evaluation"].get("coverage_p10_p90", float("nan")), time.time() - t0)
+    # Checkpoint-save immediately so downstream eval/fusion/distill cannot lose a completed fit
+    model.card["data"] = summary
+    model.save(out / "arrival.joblib")
 
     train_rows = rows[rows["t"] < (val_ts or split_ts)]
     carry = fit_carry_baseline(train_rows.sample(min(len(train_rows), 2_000_000), random_state=1)) if len(train_rows) else {}
@@ -581,9 +585,15 @@ def main(argv=None) -> int:
     model.card["legs"] = evaluate_legs(model, test_rows, legs, carry)
 
     # Collector rows for held-out days (and optional Stage 2 LiveFeedFusionModel training!)
+    coll_dir = Path(args.collector_features_dir) if args.collector_features_dir else None
     coll_days = [d for d in days if d >= test_from]
-    crow, cman = build_rows_for_days(coll_days, coll_loader, static_provider, fc, ctx["eta_samples"], k_set, 1.0,
-                                     args.seed, min_arrivals=3000, jobs=jobs, use_duckdb=args.use_duckdb)
+    if coll_dir and coll_dir.exists():
+        crow = load_feature_partitions(coll_dir, start=test_from, end=last)
+        cman = [{"day": d.isoformat(), "from_cache": True} for d in coll_days]
+        log.info("loaded %d collector test rows from %s", len(crow), coll_dir)
+    else:
+        crow, cman = build_rows_for_days(coll_days, coll_loader, static_provider, fc, ctx["eta_samples"], k_set, 1.0,
+                                         args.seed, min_arrivals=3000, jobs=jobs, use_duckdb=args.use_duckdb)
     if len(crow):
         model.card["evaluation_collector"] = evaluate(model, crow, carry)
         model.card["evaluation_collector"]["days"] = cman
@@ -594,8 +604,12 @@ def main(argv=None) -> int:
     if args.fusion:
         # Train Stage 2 LiveFeedFusionModel strictly on collector rows from pre-test window (or val+collector)
         pre_coll_days = [d for d in days if d < test_from][-21:]
-        fc_rows, _ = build_rows_for_days(pre_coll_days, coll_loader, static_provider, fc, ctx["eta_samples"], k_set, 1.0,
-                                         args.seed, min_arrivals=3000, jobs=jobs, use_duckdb=args.use_duckdb)
+        if coll_dir and coll_dir.exists() and pre_coll_days:
+            fc_rows = load_feature_partitions(coll_dir, start=pre_coll_days[0], end=pre_coll_days[-1])
+            log.info("loaded %d collector fusion rows from %s", len(fc_rows), coll_dir)
+        else:
+            fc_rows, _ = build_rows_for_days(pre_coll_days, coll_loader, static_provider, fc, ctx["eta_samples"], k_set, 1.0,
+                                             args.seed, min_arrivals=3000, jobs=jobs, use_duckdb=args.use_duckdb)
         if len(fc_rows):
             fm = LiveFeedFusionModel.train(fc_rows, model, backend=args.backend, gap_sec=gap_sec, seed=args.seed)
             if fm.ready:

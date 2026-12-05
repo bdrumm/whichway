@@ -90,19 +90,31 @@ def holiday_daytype_map(years) -> dict[date, int]:
     return out
 
 
-def gtfs_daytype_lookup(static_or_fn) -> Callable[[date], int | None]:
-    """Build a cached ``date -> daytype (0/1/2 or None)`` override from a StaticGTFS, GTFSCache, or callable."""
-    cache: dict[date, int | None] = {}
+class GTFSDaytypeLookup:
+    """Picklable, cached ``date -> daytype (0/1/2 or None)`` override from a StaticGTFS, GTFSCache, or callable."""
 
-    def _resolve(d: date):
-        if static_or_fn is None:
+    def __init__(self, static_or_fn):
+        self.static_or_fn = static_or_fn
+        self._cache: dict[date, int | None] = {}
+
+    def __getstate__(self) -> dict:
+        return {"static_or_fn": self.static_or_fn, "_cache": dict(self._cache)}
+
+    def __setstate__(self, state: dict) -> None:
+        self.static_or_fn = state.get("static_or_fn")
+        self._cache = dict(state.get("_cache") or {})
+
+    def _resolve(self, d: date):
+        sf = self.static_or_fn
+        if sf is None:
             return None
-        if callable(static_or_fn):
-            return static_or_fn(d)
-        if hasattr(static_or_fn, "static_for"):
-            return static_or_fn.static_for(d)
-        return static_or_fn
+        if callable(sf):
+            return sf(d)
+        if hasattr(sf, "static_for"):
+            return sf.static_for(d)
+        return sf
 
+    @staticmethod
     def _infer_from_static(st, d: date) -> int | None:
         if st is None:
             return None
@@ -132,7 +144,6 @@ def gtfs_daytype_lookup(static_or_fn) -> Callable[[date], int | None]:
                     return 2
                 if is_sat and not is_sun:
                     return 1
-        # Fall back to service_id naming convention used by MTA GTFS ("Weekday", "Saturday", "Sunday")
         joined = " ".join(str(s).lower() for s in active)
         if "sunday" in joined or "_sun" in joined:
             return 2
@@ -142,12 +153,15 @@ def gtfs_daytype_lookup(static_or_fn) -> Callable[[date], int | None]:
             return 0
         return None
 
-    def lookup(d: date) -> int | None:
-        if d not in cache:
-            cache[d] = _infer_from_static(_resolve(d), d)
-        return cache[d]
+    def __call__(self, d: date) -> int | None:
+        if d not in self._cache:
+            self._cache[d] = self._infer_from_static(self._resolve(d), d)
+        return self._cache[d]
 
-    return lookup
+
+def gtfs_daytype_lookup(static_or_fn) -> Callable[[date], int | None]:
+    """Build a picklable cached ``date -> daytype (0/1/2 or None)`` override from a StaticGTFS, GTFSCache, or callable."""
+    return GTFSDaytypeLookup(static_or_fn)
 
 
 def band_of(hour: int, weekday: int) -> int:
