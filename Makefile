@@ -8,7 +8,7 @@ PYTHON := $(VENV)/bin/python
 SITE ?= _site
 PORT ?= 8000
 
-.PHONY: help local venv gtfs site-synthetic site data-branch map-dev serve serve-agent model test relay-test relay-deploy relay-health ios ios-build ios-test ios-ipa ios-testflight ios-organizer ios-fixtures ios-seed lake lake-status lake-nightly lake-sql model-lake bundle bundle-gate bundle-publish nightly doctor replay mirror r2-status
+.PHONY: help local venv gtfs site-synthetic site data-branch map-dev serve serve-agent model test relay-test relay-deploy relay-health ios ios-build ios-test ios-ipa ios-testflight ios-organizer ios-fixtures ios-seed lake lake-status lake-nightly lake-sql features-lake model-lake benchmark-lake research-overnight bundle bundle-gate bundle-publish nightly doctor replay mirror r2-status
 
 help:
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{ printf "  %-16s %s\n", $$1, $$2 }'
@@ -56,8 +56,17 @@ lake-sql: ## A DuckDB query over the lake (Q='select source, count(*) from arriv
 lake-nightly: ## Install a launchd agent that runs `make lake` every night at 03:20 (remove with scripts/lake_agent.sh remove)
 	scripts/lake_agent.sh install
 
-model-lake: gtfs ## Train the arrival model from the lake (months of history) into data/models_lake; END=YYYY-MM-DD TEST_FROM=YYYY-MM-DD narrow it, JOBS=N sets the row build's worker processes
-	$(PYTHON) -m pipeline.train_model --lake data/lake --out data/models_lake --cache data/models_lake/rows.pkl $(if $(START),--start $(START)) $(if $(END),--end $(END)) $(if $(TEST_FROM),--test-from $(TEST_FROM)) $(if $(JOBS),--jobs $(JOBS)) --skip-ablation --max-iter 1500 --max-leaf-nodes 255 --min-samples-leaf 200
+features-lake: gtfs ## Build float32 partitioned DuckDB features from data/lake into data/lake/features (dense k=1..25, multi-pick GTFS)
+	$(PYTHON) -m pipeline.features_duckdb --lake data/lake --gtfs-cache data/gtfs --out data/lake/features --max-k 25 --sample $(or $(SAMPLE),0.12) $(if $(START),--start $(START)) $(if $(END),--end $(END))
+
+model-lake: gtfs ## Train the arrival model from the lake (multi-pick GTFS, DuckDB features, XGBoost/LightGBM, Val CQR, Stage 2 fusion, Tier 2 distilled client GBDT)
+	$(PYTHON) -m pipeline.train_model --lake data/lake --gtfs-cache data/gtfs $(if $(wildcard data/lake/features/day=*),--features-dir data/lake/features,--use-duckdb) --out data/models_lake $(if $(START),--start $(START)) $(if $(END),--end $(END)) $(if $(TEST_FROM),--test-from $(TEST_FROM)) --val-days $(or $(VAL_DAYS),14) --gap-hours 4 --backend $(or $(BACKEND),auto) --final-cap $(or $(FINAL_CAP),25000000) --distill-out data/models_lake/client_gbdt.json.gz --fusion --skip-ablation --max-iter $(or $(MAX_ITER),1200) --learning-rate $(or $(LR),0.06) --max-leaf-nodes 255 --min-samples-leaf 100 $(if $(JOBS),--jobs $(JOBS))
+
+benchmark-lake: gtfs ## Run the leak-free 3-track arrival benchmark against data/lake/features
+	$(PYTHON) -m pipeline.benchmark --features-dir data/lake/features --out data/models_lake/benchmark --backend $(or $(BACKEND),auto) --val-days $(or $(VAL_DAYS),14) --distill $(if $(wildcard data/bundle/client_model.json),--client-model data/bundle/client_model.json)
+
+research-overnight: gtfs ## Run Phase 3B M5 Ultra 64-core GPU R&D suite (Physics GBDT, MLX TrackGraphNet, Survival Hazard, Bimodal Transfer Sim, Mondrian CQR/ACI, Distillation)
+	$(PYTHON) -m research.run_overnight --lake data/lake --gtfs-cache data/gtfs --out data/research_overnight --full
 
 bundle: gtfs ## Build the model bundle the site and the app take from this Mac (data/bundle): multi-pick GTFS client tables, delay model, arrival card, optional compact GBDT
 	$(PYTHON) -m pipeline.bundle build --lake data/lake --gtfs-cache data/gtfs --out data/bundle
