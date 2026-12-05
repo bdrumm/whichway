@@ -35,6 +35,15 @@ import pandas as pd
 
 from ..analysis.holds import terminals
 from ..analysis.schedule_match import match_arrivals
+from ..analysis.survival_hazard import (
+    HOLD_LOGISTIC_COVARIATES,
+    STALL_LOGISTIC_COVARIATES,
+    DiscreteSurvivalHazardModel,
+    is_valid_hazard_payload,
+    prepare_station_hold_events,
+    prepare_tunnel_stall_events,
+    score_logistic_hazard,
+)
 from ..collect.dwells import HOLD_SEC
 from ..sources.gtfs_static import NY_TZ
 
@@ -367,6 +376,135 @@ def remaining_hold(survival: dict | None, elapsed: float) -> dict:
     return {k: survival[k][-1] for k in keys}
 
 
+def fit_hold_hazard(
+    holds: pd.DataFrame | None,
+    static=None,
+    *,
+    stations=None,
+    alerts: pd.DataFrame | None = None,
+    weather_hourly: pd.DataFrame | None = None,
+    hold_sec: float = HOLD_SEC,
+    bin_sec: float = 60.0,
+    n_bins: int = 60,
+    l2_reg: float = 2.0,
+    min_events: int = 30,
+) -> dict | None:
+    """Fit compact covariate-conditioned discrete-time logistic hazard on station holds (< 15 KB JSON).
+
+    Applies identical terminal exclusion, single-poll glitch filtering, and >1 h layup exclusion as
+    :func:`fit_hold_survival`, with exact left-truncation at ``hold_sec`` and right-censoring support.
+    Returns ``None`` when fewer than ``min_events`` clean interior holds are available.
+    """
+    if holds is None or holds.empty or "dwell_sec" not in holds:
+        return None
+    h = holds.copy()
+    h["dwell_sec"] = pd.to_numeric(h["dwell_sec"], errors="coerce")
+    h = h[h["dwell_sec"].notna() & (h["dwell_sec"] >= hold_sec) & (h["dwell_sec"] > 0) & (h["dwell_sec"] <= MAX_HOLD_SEC)]
+    if "polls" in h.columns:
+        polls = pd.to_numeric(h["polls"], errors="coerce")
+        h = h[polls.isna() | (polls > 1)]
+    if h.empty:
+        return None
+    if static is not None and "route_id" in h and "stop_id" in h:
+        routes_u = h["route_id"].dropna().unique()
+        if callable(static):
+            term_pairs: set[tuple[str, str]] = set()
+            seen_ids: set[int] = set()
+            hold_dates = set()
+            if "stopped_from_ts" in h.columns:
+                for ts_v in pd.to_numeric(h["stopped_from_ts"], errors="coerce").dropna().tolist():
+                    hold_dates.add(datetime.fromtimestamp(float(ts_v), NY_TZ).date())
+            if not hold_dates:
+                hold_dates.add(datetime.now(NY_TZ).date())
+            for d_h in sorted(hold_dates):
+                st_d = static(d_h)
+                if st_d is not None and id(st_d) not in seen_ids:
+                    seen_ids.add(id(st_d))
+                    term_pairs |= _all_trip_terminal_pairs(st_d, routes_u)
+        else:
+            term_pairs = _all_trip_terminal_pairs(static, routes_u)
+        if term_pairs:
+            keep = [(str(r), str(s)) not in term_pairs for r, s in zip(h["route_id"], h["stop_id"])]
+            h = h[keep]
+    if len(h) < min_events:
+        return None
+    ev = prepare_station_hold_events(
+        h, static=None, stations=stations, weather_hourly=weather_hourly, alerts=alerts,
+        min_hold_sec=hold_sec, max_horizon_sec=bin_sec * n_bins,
+    )
+    if len(ev) < min_events or int(ev["event"].sum()) < 5:
+        return None
+    usable_covs = [c for c in HOLD_LOGISTIC_COVARIATES if c in ev.columns and ev[c].nunique(dropna=True) >= 2]
+    mdl = DiscreteSurvivalHazardModel(
+        bin_sec=bin_sec, n_bins=n_bins, backend="logistic", covariates=usable_covs, l2_reg=l2_reg,
+    ).fit(ev)
+    return mdl.to_dict() if mdl.ready else None
+
+
+def fit_stall_hazard(
+    feature_k1_df: pd.DataFrame | None,
+    *,
+    stall_threshold_sec: float = 120.0,
+    bin_sec: float = 60.0,
+    n_bins: int = 60,
+    l2_reg: float = 2.0,
+    min_events: int = 30,
+) -> dict | None:
+    """Fit compact covariate-conditioned discrete-time logistic hazard on tunnel stalls (``k=1`` excess)."""
+    ev = prepare_tunnel_stall_events(feature_k1_df, stall_threshold_sec=stall_threshold_sec, max_horizon_sec=bin_sec * n_bins)
+    if len(ev) < min_events or int(ev["event"].sum()) < 5:
+        return None
+    usable_covs = [c for c in STALL_LOGISTIC_COVARIATES if c in ev.columns and ev[c].nunique(dropna=True) >= 2]
+    mdl = DiscreteSurvivalHazardModel(
+        bin_sec=bin_sec, n_bins=n_bins, backend="logistic", covariates=usable_covs, l2_reg=l2_reg,
+    ).fit(ev)
+    return mdl.to_dict() if mdl.ready else None
+
+
+def remaining_hold_hazard(
+    model_or_hazard: dict | None,
+    elapsed: float,
+    *,
+    covariates: dict | None = None,
+    kind: str = "hold",
+    fallback_survival: dict | None = None,
+) -> dict:
+    """Covariate-conditioned remaining hold/stall duration from compact logistic hazard weights,
+    falling back cleanly to Kaplan-Meier :func:`remaining_hold` when weights or covariates are absent."""
+    hazard_payload = None
+    surv = fallback_survival
+    if is_valid_hazard_payload(model_or_hazard):
+        hazard_payload = model_or_hazard
+    elif isinstance(model_or_hazard, dict):
+        if kind == "stall":
+            cand = model_or_hazard.get("stall_hazard")
+            hazard_payload = cand if is_valid_hazard_payload(cand) else model_or_hazard.get("hold_hazard")
+        else:
+            hazard_payload = model_or_hazard.get("hold_hazard")
+        if surv is None:
+            surv = model_or_hazard.get("hold_survival")
+
+    if is_valid_hazard_payload(hazard_payload) and isinstance(covariates, dict) and len(covariates) > 0:
+        sc = score_logistic_hazard(
+            hazard_payload,
+            covariates,
+            elapsed_sec=max(0.0, float(elapsed)),
+            horizons_sec=(120.0,),
+            max_expected_sec=WINSOR_REMAINING_SEC,
+            max_p90_sec=MAX_P90_REMAINING_SEC,
+        )
+        p50_val = round(min(WINSOR_REMAINING_SEC, max(0.0, float(sc["p50_remaining_sec"]))), 1)
+        p90_val = round(min(MAX_P90_REMAINING_SEC, max(p50_val, float(sc["p90_remaining_sec"]))), 1)
+        exp_val = round(min(WINSOR_REMAINING_SEC, max(0.0, float(sc["expected_remaining_sec"]))), 1)
+        return {
+            "expected": exp_val,
+            "p50": p50_val,
+            "p90": p90_val,
+            "clears_2min": round(max(0.0, min(1.0, float(sc["p_clear_120s"]))), 3),
+        }
+    return remaining_hold(surv, elapsed)
+
+
 def _prior_resid(k: int) -> float:
     return 60.0 + 20.0 * k
 
@@ -636,14 +774,24 @@ def fit_segment_profiles(arrivals: pd.DataFrame | None, static, max_rows: int = 
     return out
 
 
-def fit_client_model(eta_samples, arrivals, holds, static, now_iso: str | None = None) -> dict:
+def fit_client_model(eta_samples, arrivals, holds, static, now_iso: str | None = None, *,
+                     stations=None, alerts: pd.DataFrame | None = None,
+                     weather_hourly: pd.DataFrame | None = None,
+                     stall_k1: pd.DataFrame | None = None) -> dict:
     matched = _match_for_model(arrivals, static)
-    return {"version": VERSION, "generated_at": now_iso, "eta_calibration": fit_eta_calibration(eta_samples, arrivals),
-            "hold_survival": fit_hold_survival(holds, static), "lateness_carry": fit_lateness_carry(arrivals, static, _matched=matched),
-            "segment_excess": fit_segment_profiles(arrivals, static, _matched=matched),
-            "blend_rho": DEFAULT_BLEND_RHO,
-            "constants": {"min_headway_sec": MIN_HEADWAY_SEC, "min_stop_gap_sec": MIN_STOP_GAP_SEC, "hold_sec": HOLD_SEC, "max_k": MAX_K,
-                          "blend_rho": DEFAULT_BLEND_RHO}}
+    out = {"version": VERSION, "generated_at": now_iso, "eta_calibration": fit_eta_calibration(eta_samples, arrivals),
+           "hold_survival": fit_hold_survival(holds, static), "lateness_carry": fit_lateness_carry(arrivals, static, _matched=matched),
+           "segment_excess": fit_segment_profiles(arrivals, static, _matched=matched),
+           "blend_rho": DEFAULT_BLEND_RHO,
+           "constants": {"min_headway_sec": MIN_HEADWAY_SEC, "min_stop_gap_sec": MIN_STOP_GAP_SEC, "hold_sec": HOLD_SEC, "max_k": MAX_K,
+                         "blend_rho": DEFAULT_BLEND_RHO}}
+    hold_hz = fit_hold_hazard(holds, static, stations=stations, alerts=alerts, weather_hourly=weather_hourly)
+    if hold_hz is not None:
+        out["hold_hazard"] = hold_hz
+    stall_hz = fit_stall_hazard(stall_k1) if stall_k1 is not None else None
+    if stall_hz is not None:
+        out["stall_hazard"] = stall_hz
+    return out
 
 
 # ---------------------------------------------------------------- reference predictor
@@ -754,12 +902,14 @@ def predict_train(train: dict, line: dict, model: dict, now: float, scenario: st
     extra = 0.0
     if held:
         elapsed = max(0.0, float(pos.get("since_sec") or 0.0))
-        if pos.get("stalled") and not pos.get("holding"):
+        is_stall = bool(pos.get("stalled") and not pos.get("holding"))
+        if is_stall:
             exp_run = pos.get("expected_run_sec")
             if exp_run is None and next_idx > 0 and next_idx - 1 < len(run) and run[next_idx - 1] is not None:
                 exp_run = run[next_idx - 1]
             elapsed = max(0.0, elapsed - float(exp_run or 0.0))
-        rem = remaining_hold((model or {}).get("hold_survival"), elapsed)
+        covs = train.get("covariates") or pos.get("covariates")
+        rem = remaining_hold_hazard(model, elapsed, covariates=covs, kind="stall" if is_stall else "hold")
         extra = {"baseline": rem["expected"], "hold_persists": rem["p90"], "clears_now": 0.0}.get(scenario, rem["expected"])
     out["hold_extra_sec"] = extra
     sched_next = train.get("sched_ts")

@@ -21,6 +21,7 @@ import pandas as pd
 from mta_delay_insights.analysis import delay_lifecycle as dl
 from mta_delay_insights.analysis import phases as ph
 from mta_delay_insights.analysis import prewarn as pw
+from mta_delay_insights.analysis import survival_hazard as sh
 from mta_delay_insights.analysis.schedule_match import match_arrivals
 from mta_delay_insights.lake import Lake
 from mta_delay_insights.realtime import delay_service as ds
@@ -107,54 +108,53 @@ def lake_arrivals_around(lake: Lake, events: pd.DataFrame, before_sec: float = 3
     return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
 
 
-def evaluate_holdout(events: pd.DataFrame, train_frac: float = 0.7, horizons: tuple[int, ...] = (15, 30, 60),
-                     n_bins: int = 10) -> dict:
-    """Chronological holdout calibration report for the delay-alert survival model: IPCW Brier score,
-    Expected Calibration Error (ECE) per horizon, and Harrell's C-index (concordance).
+def fit_alert_hazard_model(
+    events: pd.DataFrame,
+    *,
+    weather_hourly: pd.DataFrame | None = None,
+    bin_sec: float = 300.0,
+    n_bins: int = 72,
+    l2_reg: float = 2.0,
+    min_events: int = 20,
+) -> dict | None:
+    """Fit a compact JSON-serializable discrete-time logistic survival hazard on alert clearance."""
+    surv_df = sh.prepare_lifecycle_alert_events(events, weather_hourly=weather_hourly, max_horizon_sec=bin_sec * n_bins)
+    if len(surv_df) < min_events or int(surv_df["event"].sum()) < 5:
+        return None
+    usable_covs = [
+        c for c in sh.ALERT_LOGISTIC_COVARIATES
+        if c in surv_df.columns and surv_df[c].nunique(dropna=True) >= 2
+    ]
+    mdl = sh.DiscreteSurvivalHazardModel(
+        bin_sec=bin_sec, n_bins=n_bins, backend="logistic", covariates=usable_covs, l2_reg=l2_reg,
+    ).fit(surv_df)
+    return mdl.to_dict() if mdl.ready else None
 
-    Training alerts active across the split boundary are right-censored at ``cutoff_ts`` so zero future
-    information leaks into the training curves.
-    """
-    ev = events[events["duration_min"] > 0].sort_values("start_ts").reset_index(drop=True)
-    if len(ev) < 20:
-        return {"status": "insufficient_data", "n_events": int(len(ev))}
-    split = int(len(ev) * train_frac)
-    split = max(10, min(len(ev) - 10, split))
-    cutoff_ts = float(ev.iloc[split]["start_ts"])
-    train_ev = ev[ev["start_ts"] < cutoff_ts].copy()
-    test_ev = ev[ev["start_ts"] >= cutoff_ts].copy()
-    if len(train_ev) < 10 or len(test_ev) < 10:
-        return {"status": "insufficient_data", "n_train": int(len(train_ev)), "n_test": int(len(test_ev))}
-    # Right-censor training alerts still active at cutoff_ts (no lookahead into the test window)
-    cross = train_ev["end_ts"] > cutoff_ts
-    train_ev.loc[cross, "end_ts"] = cutoff_ts
-    train_ev.loc[cross, "duration_min"] = (cutoff_ts - train_ev.loc[cross, "start_ts"]) / 60.0
-    train_ev.loc[cross, "censored"] = True
-    train_ev = train_ev[train_ev["duration_min"] > 0]
-    tables = dl.lifecycle_tables(train_ev)
-    train_model = dl.build_model(tables, {}, cutoff_ts, {})
 
+def _score_holdout_alerts(
+    test_ev: pd.DataFrame,
+    train_model: dict,
+    dur: np.ndarray,
+    cens: np.ndarray,
+    g_at,
+    horizons: tuple[int, ...],
+    n_bins: int,
+) -> dict:
     preds: dict[int, list[float]] = {h: [] for h in horizons}
     exp_rem: list[float] = []
-    dur = test_ev["duration_min"].to_numpy(dtype=float)
-    cens = test_ev["censored"].fillna(False).astype(bool).to_numpy(dtype=bool)
-    for r in test_ev.itertuples(index=False):
-        stated_end = (float(r.start_ts) + float(r.stated_end_min) * 60.0) if pd.notna(r.stated_end_min) else None
+    starts = test_ev["start_ts"].to_numpy(dtype=float)
+    ends = test_ev["end_ts"].to_numpy(dtype=float)
+    for idx_i, r in enumerate(test_ev.itertuples(index=False)):
+        t_i = float(r.start_ts)
+        conc = float(np.sum((starts < t_i) & (ends > t_i)))
+        stated_end = (t_i + float(r.stated_end_min) * 60.0) if pd.notna(r.stated_end_min) else None
         a = {"alert_id": r.alert_id, "routes": list(r.routes or []), "header": r.header or "",
-             "cause_category": r.cause, "created_at": float(r.start_ts), "active_start": float(r.start_ts),
+             "cause_category": r.cause, "created_at": t_i, "active_start": t_i,
              "active_end": stated_end, "alert_type": "Delays"}
-        res = ds.assess_alert(a, train_model, float(r.start_ts), feed=None, history=None)
+        res = ds.assess_alert(a, train_model, t_i, feed=None, history=None, concurrent_alerts=conc)
         for h in horizons:
             preds[h].append(float(res.get(f"p_clear_{h}", 0.0)))
         exp_rem.append(float(res.get("expected_remaining_min", 0.0)))
-
-    # Censoring survival G(t) = P(C > t) for IPCW Brier & ECE (reduces to exact Brier/ECE when uncensored)
-    g_grid = np.arange(0.0, max(361.0, float(np.ceil(np.max(dur))) + 1.0), 1.0)
-    g_surv = dl.km_survival(dur, ~cens, grid=g_grid)
-
-    def g_at(t: float) -> float:
-        i = int(np.clip(np.floor(t), 0, len(g_surv) - 1))
-        return max(0.05, float(g_surv[i]))
 
     by_horizon: dict[str, dict] = {}
     for h in horizons:
@@ -178,7 +178,6 @@ def evaluate_holdout(events: pd.DataFrame, train_frac: float = 0.7, horizons: tu
         obs_rate = float(np.sum(w * y) / w_sum)
         mean_pred = float(np.sum(w * p) / w_sum)
         base_brier = float(np.sum(w * (obs_rate - y) ** 2) / w_sum)
-        # Expected Calibration Error (IPCW-weighted across equal-width probability bins)
         edges = np.linspace(0.0, 1.0, n_bins + 1)
         ece = 0.0
         for b in range(n_bins):
@@ -193,7 +192,6 @@ def evaluate_holdout(events: pd.DataFrame, train_frac: float = 0.7, horizons: tu
             "ece": round(ece, 4), "obs_rate": round(obs_rate, 4), "mean_pred": round(mean_pred, 4),
         }
 
-    # Harrell's C-index: higher expected_remaining_min should correspond to longer actual duration_min
     exp_arr = np.asarray(exp_rem, dtype=float)
     concordant = ties = comparable = 0.0
     n_t = len(dur)
@@ -211,11 +209,62 @@ def evaluate_holdout(events: pd.DataFrame, train_frac: float = 0.7, horizons: tu
                 elif exp_arr[j] == pi:
                     ties += 1.0
     c_index = round((concordant + 0.5 * ties) / comparable, 4) if comparable > 0 else None
+    return {"c_index": c_index, "n_comparable_pairs": int(comparable), "by_horizon": by_horizon}
+
+
+def evaluate_holdout(events: pd.DataFrame, train_frac: float = 0.7, horizons: tuple[int, ...] = (15, 30, 60),
+                     n_bins: int = 10) -> dict:
+    """Chronological holdout calibration report for BOTH Kaplan-Meier and covariate-conditioned
+    discrete-time logistic survival hazard models: IPCW Brier score, ECE per horizon, and Harrell's C-index.
+
+    Training alerts active across the split boundary are right-censored at ``cutoff_ts`` so zero future
+    information leaks into the training curves or hazard weights.
+    """
+    ev = events[events["duration_min"] > 0].sort_values("start_ts").reset_index(drop=True)
+    if len(ev) < 20:
+        return {"status": "insufficient_data", "n_events": int(len(ev))}
+    split = int(len(ev) * train_frac)
+    split = max(10, min(len(ev) - 10, split))
+    cutoff_ts = float(ev.iloc[split]["start_ts"])
+    train_ev = ev[ev["start_ts"] < cutoff_ts].copy()
+    test_ev = ev[ev["start_ts"] >= cutoff_ts].copy()
+    if len(train_ev) < 10 or len(test_ev) < 10:
+        return {"status": "insufficient_data", "n_train": int(len(train_ev)), "n_test": int(len(test_ev))}
+    # Right-censor training alerts still active at cutoff_ts (no lookahead into the test window)
+    cross = train_ev["end_ts"] > cutoff_ts
+    train_ev.loc[cross, "end_ts"] = cutoff_ts
+    train_ev.loc[cross, "duration_min"] = (cutoff_ts - train_ev.loc[cross, "start_ts"]) / 60.0
+    train_ev.loc[cross, "censored"] = True
+    train_ev = train_ev[train_ev["duration_min"] > 0]
+    tables = dl.lifecycle_tables(train_ev)
+    train_model_km = dl.build_model(tables, {}, cutoff_ts, {})
+
+    dur = test_ev["duration_min"].to_numpy(dtype=float)
+    cens = test_ev["censored"].fillna(False).astype(bool).to_numpy(dtype=bool)
+    g_grid = np.arange(0.0, max(361.0, float(np.ceil(np.max(dur))) + 1.0), 1.0)
+    g_surv = dl.km_survival(dur, ~cens, grid=g_grid)
+
+    def g_at(t: float) -> float:
+        i = int(np.clip(np.floor(t), 0, len(g_surv) - 1))
+        return max(0.05, float(g_surv[i]))
+
+    km_eval = _score_holdout_alerts(test_ev, train_model_km, dur, cens, g_at, horizons, n_bins)
+
+    hz_payload = fit_alert_hazard_model(train_ev)
+    hz_eval = None
+    if hz_payload is not None:
+        train_model_hz = dict(train_model_km)
+        train_model_hz["hazard_model"] = hz_payload
+        hz_eval = _score_holdout_alerts(test_ev, train_model_hz, dur, cens, g_at, horizons, n_bins)
+
     return {
         "status": "ok", "n_train": int(len(train_ev)), "n_test": int(len(test_ev)),
         "n_test_ended": int((~cens).sum()), "cutoff_ts": cutoff_ts,
         "cutoff_day": datetime.fromtimestamp(cutoff_ts, NY_TZ).strftime("%Y-%m-%d"),
-        "c_index": c_index, "n_comparable_pairs": int(comparable), "by_horizon": by_horizon,
+        "c_index": km_eval["c_index"], "n_comparable_pairs": km_eval["n_comparable_pairs"],
+        "by_horizon": km_eval["by_horizon"],
+        "km": km_eval,
+        "hazard_model": hz_eval,
     }
 
 
@@ -439,14 +488,26 @@ def report(model: dict, events: pd.DataFrame, rec: pd.DataFrame, sources: dict) 
     if ho.get("status") == "ok":
         lines.append("\n## 8. Chronological holdout calibration\n")
         ci = f"{ho['c_index']:.3f}" if ho.get("c_index") is not None else "–"
+        km_ci = (ho.get("km") or {}).get("c_index")
+        hz_ci = (ho.get("hazard_model") or {}).get("c_index")
+        extra_ci = ""
+        if km_ci is not None and hz_ci is not None:
+            extra_ci = f" (KM C-index = {km_ci:.3f}, discrete-time logistic hazard C-index = {hz_ci:.3f})"
         lines.append(f"Trained strictly before {ho['cutoff_day']} ({ho['n_train']} alerts, alerts crossing the boundary right-censored) "
-                     f"and evaluated on the following {ho['n_test']} alerts ({ho['n_test_ended']} observed ends): Harrell's C-index = {ci}.\n")
+                     f"and evaluated on the following {ho['n_test']} alerts ({ho['n_test_ended']} observed ends): Harrell's C-index = {ci}{extra_ci}.\n")
         lines.append("| horizon | n | Brier score | base Brier | Brier skill | ECE | mean pred | obs rate |\n|---|---|---|---|---|---|---|---|")
         for h_key, hv in ho.get("by_horizon", {}).items():
             if not hv.get("n"):
                 continue
             bs = f"{hv['brier_skill']:+.3f}" if hv.get("brier_skill") is not None else "–"
             lines.append(f"| {h_key} min | {hv['n']} | {hv['brier']:.4f} | {hv['base_brier']:.4f} | {bs} | {hv['ece']:.4f} | {hv['mean_pred']:.1%} | {hv['obs_rate']:.1%} |")
+        if ho.get("km") and ho.get("hazard_model"):
+            lines.append("\n| model | horizon | IPCW Brier | ECE | C-index |\n|---|---|---|---|---|")
+            for label, blk in (("Kaplan-Meier", ho["km"]), ("Logistic Hazard", ho["hazard_model"])):
+                c_s = f"{blk['c_index']:.3f}" if blk.get("c_index") is not None else "–"
+                for h_key, hv in (blk.get("by_horizon") or {}).items():
+                    if hv.get("n"):
+                        lines.append(f"| {label} | {h_key} min | {hv['brier']:.4f} | {hv['ece']:.4f} | {c_s} |")
         lines.append("")
     lines.append("## Limits\n")
     lines.append("Two weeks of alerts from one collector; ends are only observed while it polls; the station is read from the text, which names "
@@ -479,6 +540,7 @@ def main() -> int:
         source_label = args.store
     ev = dl.live_events(al, windows=windows)
     tables = dl.lifecycle_tables(ev)
+    hazard_model = fit_alert_hazard_model(ev)
     holdout = evaluate_holdout(ev)
     stale: dict = {"n_measured": 0}
     rec = pd.DataFrame()
@@ -523,6 +585,8 @@ def main() -> int:
                "last_day": datetime.fromtimestamp(float(ev["end_ts"].max()), NY_TZ).strftime("%Y-%m-%d") if len(ev) else None,
                "prewarn_days": args.prewarn_days}
     model = dl.build_model(tables, stale, time.time(), sources)
+    if hazard_model is not None:
+        model["hazard_model"] = hazard_model
     model["prewarn"] = prewarn
     model["phases"] = phases
     model["holdout"] = holdout

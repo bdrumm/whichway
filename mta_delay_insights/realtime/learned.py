@@ -20,12 +20,21 @@ import math
 from dataclasses import dataclass, field
 from datetime import date
 
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 
 from ..models.arrival import ArrivalModel, STATUS_CODE
 from ..models.context import FeatureContext, cached_context, gtfs_daytype_lookup
 from ..models.features import GAP_BEHIND_MAX_LAGS, ROUTE_CODE, ROUTES, batch_live_features
+from ..models.physics import (
+    StationTopologyIndex,
+    clean_dwells_df,
+    clean_track_id,
+    clean_train_id,
+    parent_stop_id,
+)
 from ..sources.gtfs_static import StaticGTFS, direction_from_stop_id
 from ..storage.db import Store
 from .status import LiveTrain
@@ -36,7 +45,7 @@ BLEND_CORR_RHO = 0.70   # empirical state-vs-feed error correlation prevents ove
 
 @dataclass
 class LearnedContext:
-    model: ArrivalModel
+    model: object  # ArrivalModel or TrackGraphModel (duck-typed on .ready, .features, .predict, .fusion_model)
     store: Store | None
     static: StaticGTFS
     now: float
@@ -47,6 +56,9 @@ class LearnedContext:
     climatology: dict | None = None
     weather_hourly: pd.DataFrame | None = None
     client_model: dict | None = None
+    stations: str | Path | pd.DataFrame | None = None
+    merge_junctions: pd.DataFrame | None = None
+    dwells_df: pd.DataFrame | None = None
     _recent: pd.DataFrame | None = None
     _fctx: FeatureContext | None = None
     _cal_daytype: object = None
@@ -54,11 +66,19 @@ class LearnedContext:
     _hw_cache: dict = field(default_factory=dict)
     _by_trip: dict = field(default_factory=dict)
     _by_stop: dict = field(default_factory=dict)
+    _by_stop_track: dict = field(default_factory=dict)
     _by_stop_cs: dict = field(default_factory=dict)
     _by_route_cs: dict = field(default_factory=dict)
     _all_ts: np.ndarray | None = None
     _all_cs: np.ndarray | None = None
     _hop1_cache: dict = field(default_factory=dict)
+    _topology: StationTopologyIndex | None = None
+    _dwell_cs: dict | None = None
+    _trip_ends: dict | None = None
+    _mj_ready: bool = False
+    _mj_by_stop_track: dict = field(default_factory=dict)
+    _mj_by_stop: dict = field(default_factory=dict)
+    _mj_events: dict = field(default_factory=dict)
     _train_state: dict = field(default_factory=dict)
     _pred: dict = field(default_factory=dict)
 
@@ -162,8 +182,17 @@ class LearnedContext:
                             rec = m.sort_values(["arrival_ts", "trip_key"]).reset_index(drop=True)
             self._recent = rec
             if not rec.empty:
+                act_trk = rec["actual_track"] if "actual_track" in rec.columns else [None] * len(rec)
+                sch_trk = rec["sched_track"] if "sched_track" in rec.columns else [None] * len(rec)
+                rec["_phys_track"] = [clean_track_id(a_v, s_v) for a_v, s_v in zip(act_trk, sch_trk)]
                 self._by_trip = {k: g.sort_values(["arrival_ts", "stop_id"]) for k, g in rec.groupby("trip_key", sort=False)}
                 self._by_stop = {k: g.sort_values(["arrival_ts", "trip_key"]) for k, g in rec.groupby("stop_id", sort=False)}
+                has_trk = rec["_phys_track"].notna()
+                if has_trk.any():
+                    self._by_stop_track = {
+                        (str(sid), str(trk)): g.sort_values(["arrival_ts", "trip_key"])
+                        for (sid, trk), g in rec.loc[has_trk].groupby(["stop_id", "_phys_track"], sort=False)
+                    }
                 # Prefix-sum arrays for O(log N) exact [t - window, t) queries matching build_training_rows
                 all_ts = rec["arrival_ts"].values.astype(float)
                 all_lat = rec["lateness_sec"].values.astype(float)
@@ -179,6 +208,226 @@ class LearnedContext:
                     cs_r = np.concatenate([[0.0], np.cumsum(g["lateness_sec"].values.astype(float))])
                     self._by_route_cs[rd] = (ts_r, cs_r)
         return self._recent
+
+    @property
+    def topology(self) -> StationTopologyIndex:
+        if self._topology is None:
+            self._topology = StationTopologyIndex.from_source(self.stations)
+        return self._topology
+
+    def _ensure_dwells(self) -> dict[str, tuple[np.ndarray, np.ndarray]]:
+        if self._dwell_cs is None:
+            self._dwell_cs = {}
+            raw = self.dwells_df
+            if raw is None and self.store is not None:
+                try:
+                    raw = self.store.dwells(None, self.now - 3600.0, self.now + 1.0)
+                except Exception:
+                    raw = None
+            dw = clean_dwells_df(raw)
+            if not dw.empty:
+                for sid, g in dw.groupby("stop_id", sort=False):
+                    g = g.sort_values("stopped_to_ts")
+                    ts = g["stopped_to_ts"].values.astype(float)
+                    cs = np.concatenate([[0.0], np.cumsum(g["dwell_sec"].values.astype(float))])
+                    self._dwell_cs[str(sid)] = (ts, cs)
+        return self._dwell_cs
+
+    def _recent_dwell_mean(self, stop_id: str, t_ref: float, window: float = 1800.0) -> float | None:
+        entry = self._ensure_dwells().get(str(stop_id))
+        if entry is None:
+            return None
+        ts_arr, cs_arr = entry
+        if len(ts_arr) == 0:
+            return None
+        hi = int(np.searchsorted(ts_arr, t_ref, side="right"))
+        lo = int(np.searchsorted(ts_arr, t_ref - window, side="right"))
+        n = hi - lo
+        if n <= 0:
+            return None
+        return float((cs_arr[hi] - cs_arr[lo]) / n)
+
+    def _ensure_trip_ends(self) -> dict[str, dict]:
+        if self._trip_ends is None:
+            self._trip_ends = {}
+            self.recent()
+            for tk, g in self._by_trip.items():
+                if g.empty:
+                    continue
+                first = g.iloc[0]
+                last = g.iloc[-1]
+                tid = clean_train_id(first["train_id"]) if "train_id" in g.columns else None
+                term_lat = float(last["lateness_sec"]) if np.isfinite(last["lateness_sec"]) else None
+                self._trip_ends[str(tk)] = {
+                    "trip_key": str(tk),
+                    "route_id": str(first["route_id"]),
+                    "direction": str(first["direction"]),
+                    "train_id": tid,
+                    "origin_parent": parent_stop_id(str(first["stop_id"])),
+                    "origin_ts": float(first["arrival_ts"]),
+                    "origin_sched_ts": float(first["sched_ts"]) if np.isfinite(first["sched_ts"]) else None,
+                    "term_parent": parent_stop_id(str(last["stop_id"])),
+                    "term_ts": float(last["arrival_ts"]),
+                    "term_sched_ts": float(last["sched_ts"]) if np.isfinite(last["sched_ts"]) else None,
+                    "term_lateness": term_lat,
+                }
+        return self._trip_ends
+
+    def _turnaround_for(
+        self,
+        key: str,
+        route_id: str,
+        direction: str,
+        train_id: str | None,
+        origin_parent: str,
+        origin_ts: float,
+        origin_sched_ts: float | None,
+    ) -> tuple[float | None, float | None, float]:
+        """Strictly causal inbound -> outbound terminal turnaround carry-over (train_id relay -> FIFO fallback)."""
+        ends = self._ensure_trip_ends()
+        best_tid = None
+        best_tid_ts = -1.0
+        best_fifo = None
+        best_fifo_ts = -1.0
+        for tk, info in ends.items():
+            if tk == key or info["term_lateness"] is None:
+                continue
+            dt = origin_ts - info["term_ts"]
+            if dt <= 0.0 or dt > 3600.0:
+                continue
+            if train_id is not None and info["train_id"] == train_id and 60.0 <= dt <= 3600.0:
+                if info["term_ts"] > best_tid_ts:
+                    best_tid_ts = info["term_ts"]
+                    best_tid = info
+            if (
+                info["route_id"] == route_id
+                and info["term_parent"] == origin_parent
+                and info["direction"] != direction
+                and 90.0 <= dt <= 2400.0
+            ):
+                if info["term_ts"] > best_fifo_ts:
+                    best_fifo_ts = info["term_ts"]
+                    best_fifo = info
+        chosen = best_tid if best_tid is not None else best_fifo
+        if chosen is None:
+            return None, None, 0.0
+        in_lat = float(chosen["term_lateness"])
+        slack: float | None = None
+        if origin_sched_ts is not None and chosen["term_sched_ts"] is not None:
+            slack = max(0.0, float(origin_sched_ts) - float(chosen["term_sched_ts"]))
+        excess = max(0.0, in_lat - (slack if slack is not None else 0.0))
+        return in_lat, slack, excess
+
+    def _ensure_merge_index(self) -> None:
+        if self._mj_ready:
+            return
+        self._mj_ready = True
+        mj = self.merge_junctions
+        if mj is None:
+            mj = getattr(self.model, "merge_junctions", None)
+        if mj is None or (isinstance(mj, pd.DataFrame) and mj.empty):
+            return
+        if not isinstance(mj, pd.DataFrame):
+            return
+        by_st: dict[tuple[str, str], set[str]] = {}
+        for r in mj[["stop_id", "actual_track", "prev_stop"]].itertuples(index=False):
+            by_st.setdefault((str(r.stop_id), str(r.actual_track)), set()).add(str(r.prev_stop))
+        self._mj_by_stop_track = by_st
+        by_s: dict[str, list[tuple[str, set[str]]]] = {}
+        for (sid, trk), branches in by_st.items():
+            by_s.setdefault(sid, []).append((trk, branches))
+        self._mj_by_stop = by_s
+
+        # Build competing-branch event streams identical to physics.enrich_features_duckdb SQL
+        rec = self.recent()
+        if rec.empty:
+            return
+        # Track prev_stop per (trip_key, stop_id)
+        raw_ev: dict[tuple[str, str, str], dict[float, float]] = {}
+        branch_to_juncs: dict[str, list[tuple[str, str]]] = {}
+        for (m_stop, m_trk), branches in by_st.items():
+            for b in branches:
+                branch_to_juncs.setdefault(b, []).append((m_stop, m_trk))
+        for _tk, g in self._by_trip.items():
+            stops = g["stop_id"].astype(str).tolist()
+            trks = g["_phys_track"].tolist()
+            ts_list = g["arrival_ts"].values.astype(float)
+            lat_list = g["lateness_sec"].values.astype(float)
+            prev_s: str | None = None
+            for s, trk, t_v, l_v in zip(stops, trks, ts_list, lat_list):
+                if np.isfinite(l_v):
+                    # Stream 1: arrivals AT merge stop (m_stop, m_track) from prev_stop
+                    if prev_s is not None and trk is not None and (s, trk) in by_st:
+                        d_ev = raw_ev.setdefault((s, trk, prev_s), {})
+                        if t_v not in d_ev or l_v > d_ev[t_v]:
+                            d_ev[t_v] = float(l_v)
+                    # Stream 2: arrivals AT upstream feeder stop feeding merge (m_stop, m_track)
+                    if s in branch_to_juncs:
+                        for m_stop, m_trk in branch_to_juncs[s]:
+                            d_ev = raw_ev.setdefault((m_stop, m_trk, s), {})
+                            if t_v not in d_ev or l_v > d_ev[t_v]:
+                                d_ev[t_v] = float(l_v)
+                prev_s = s
+        for k_ev, mp in raw_ev.items():
+            items = sorted(mp.items())
+            self._mj_events[k_ev] = (
+                np.array([x[0] for x in items], dtype=float),
+                np.array([x[1] for x in items], dtype=float),
+            )
+
+    def _merge_pressure_along(
+        self,
+        path: tuple[str, ...],
+        t_eval: float,
+        ego_track: str | None = None,
+    ) -> tuple[float, float | None, float | None, float]:
+        """Compute strictly causal downstream merge pressure along ``path = (u, ..., d)``."""
+        self._ensure_merge_index()
+        if not self._mj_by_stop or len(path) < 2:
+            return 0.0, None, None, 0.0
+        n_merges = 0.0
+        max_lat: float | None = None
+        min_gap: float | None = None
+        pressure = 0.0
+        for i in range(1, len(path)):
+            m_stop = str(path[i])
+            ego_branch = str(path[i - 1])
+            cands = self._mj_by_stop.get(m_stop)
+            if not cands:
+                continue
+            matched_juncs = []
+            if ego_track is not None:
+                for m_trk, branches in cands:
+                    if m_trk == ego_track:
+                        matched_juncs.append((m_trk, branches))
+            if not matched_juncs:
+                for m_trk, branches in cands:
+                    if ego_branch in branches:
+                        matched_juncs.append((m_trk, branches))
+            if not matched_juncs:
+                continue
+            step_hit = False
+            for m_trk, branches in matched_juncs:
+                for other_b in branches:
+                    if other_b == ego_branch:
+                        continue
+                    step_hit = True
+                    ev = self._mj_events.get((m_stop, m_trk, other_b))
+                    if ev is None:
+                        continue
+                    ts_arr, lat_arr = ev
+                    idx = int(np.searchsorted(ts_arr, t_eval, side="left")) - 1
+                    if idx < 0:
+                        continue
+                    gap = float(t_eval - ts_arr[idx])
+                    if gap <= 900.0:
+                        lat_v = float(lat_arr[idx])
+                        max_lat = lat_v if max_lat is None else max(max_lat, lat_v)
+                        min_gap = gap if min_gap is None else min(min_gap, gap)
+                        pressure += max(lat_v, 0.0) / max(gap, 30.0)
+            if step_hit:
+                n_merges += 1.0
+        return n_merges, max_lat, min_gap, pressure
 
     def _window_mean_count(self, ts_arr: np.ndarray | None, cs_arr: np.ndarray | None,
                            t_ref: float, window: float) -> tuple[float | None, float]:
@@ -363,6 +612,33 @@ class LearnedContext:
         gap_behind = self._causal_gap_behind_live(mine, key, t_u) if k_off == 1 else None
         hw_ratio = (gap / max(sched_hw, 60.0)) if (gap is not None and sched_hw is not None and np.isfinite(sched_hw)) else None
 
+        # Physical track-level leaders keyed on (stop_id, phys_track); graceful NaN when track unknown
+        ego_trk = (
+            clean_track_id(mine.iloc[-1].get("actual_track"), mine.iloc[-1].get("sched_track"))
+            if (k_off == 1 and not mine.empty)
+            else clean_track_id(getattr(train, "actual_track", None), getattr(train, "sched_track", None))
+        )
+        trk_gap = trk_lead_lat = trk_lead_diff = trk_lead2_lat = trk_gap_ratio = None
+        if ego_trk is not None and can_measure_leaders:
+            at_ut = self._by_stop_track.get((u, ego_trk))
+            if at_ut is not None:
+                t_ref_u = t_u if k_off == 1 else min(t_u, float(self.now))
+                prior_t = at_ut[(at_ut["arrival_ts"] < t_ref_u) & (at_ut["trip_key"] != key)]
+                if not prior_t.empty:
+                    lead_t = prior_t.iloc[-1]
+                    tg1 = float(t_ref_u - lead_t["arrival_ts"])
+                    if 0.0 <= tg1 <= 3600.0:
+                        trk_gap = tg1
+                        trk_lead_lat = float(lead_t["lateness_sec"]) if np.isfinite(lead_t["lateness_sec"]) else None
+                        trk_lead_diff = float(str(lead_t["route_id"]) != str(train.route_id))
+                        if sched_hw is not None and np.isfinite(sched_hw):
+                            trk_gap_ratio = tg1 / max(float(sched_hw), 60.0)
+                    if len(prior_t) >= 2:
+                        lead_t2 = prior_t.iloc[-2]
+                        tg2 = float(t_ref_u - lead_t2["arrival_ts"])
+                        if 0.0 <= tg2 <= 7200.0:
+                            trk_lead2_lat = float(lead_t2["lateness_sec"]) if np.isfinite(lead_t2["lateness_sec"]) else None
+
         dr = str(train.direction or direction_from_stop_id(u) or "")
         r_ts, r_cs = self._by_route_cs.get((str(train.route_id), dr), (None, None))
         route_recent, n_route = self._window_mean_count(r_ts, r_cs, t_eval, 1800.0)
@@ -370,6 +646,35 @@ class LearnedContext:
 
         sq = self.line_index(train.route_id, dr or "N")
         pos_u = sq.get(u)
+        u_seq_idx = float(len(mine) - 1) if (k_off == 1 and not mine.empty) else None
+        eff_pos_u = float(pos_u) if pos_u is not None else (u_seq_idx if u_seq_idx is not None else 99.0)
+
+        # Origin-gated terminal turnaround carry-over (pos_u <= 3)
+        in_lat = layover_slack = None
+        turn_excess = 0.0
+        if eff_pos_u <= 3.0:
+            if k_off == 1 and not mine.empty:
+                orig_row = mine.iloc[0]
+                orig_parent = parent_stop_id(str(orig_row["stop_id"]))
+                orig_ts = float(orig_row["arrival_ts"])
+                orig_sched = float(orig_row["sched_ts"]) if np.isfinite(orig_row["sched_ts"]) else None
+                ego_tid = clean_train_id(train.train_id or (orig_row["train_id"] if "train_id" in orig_row.index else None))
+            else:
+                orig_parent = parent_stop_id(u)
+                orig_ts = float(t_u)
+                orig_sched = float(sched_u) if np.isfinite(sched_u) else None
+                ego_tid = clean_train_id(train.train_id)
+            in_lat, layover_slack, turn_excess = self._turnaround_for(
+                key, str(train.route_id), dr, ego_tid, orig_parent, orig_ts, orig_sched
+            )
+
+        # Newell dwell-headway crowding at origin u
+        recent_u_dwell = self._recent_dwell_mean(u, t_eval, 1800.0)
+        eff_gap = trk_gap if trk_gap is not None else gap
+        hw_excess = max(0.0, float(eff_gap) - float(sched_hw)) if (eff_gap is not None and sched_hw is not None and np.isfinite(sched_hw)) else 0.0
+        st_act = self.topology.stop_activity(u)
+        newell_press = (hw_excess * st_act) if math.isfinite(st_act) else float("nan")
+
         return {
             "key": key, "u": u, "t_u": t_u, "t_eval": t_eval, "lat_u": lat_u, "sched_u": float(sched_u),
             "k_off": k_off, "mom1": mom1, "mom3": mom3,
@@ -377,6 +682,13 @@ class LearnedContext:
             "leader_lat": leader_lat, "same": same, "leader_mom": leader_mom,
             "leader2_lat": leader2_lat, "gap2": gap2,
             "sched_hw": sched_hw,
+            "ego_trk": ego_trk,
+            "trk_gap_ahead": trk_gap, "trk_leader_lateness": trk_lead_lat,
+            "trk_leader_diff_route": trk_lead_diff, "trk_leader2_lateness": trk_lead2_lat,
+            "trk_gap_ratio": trk_gap_ratio,
+            "inbound_lateness": in_lat, "layover_slack": layover_slack, "turnaround_excess": turn_excess,
+            "recent_stop_dwell_sec": recent_u_dwell, "headway_excess_sec": hw_excess,
+            "station_activity": st_act, "newell_crowding_pressure": newell_press,
             "route_recent": route_recent, "n_route": n_route, "net_recent": net_recent,
             "pos_u": None if pos_u is None else float(pos_u),
             "stops_to_end": float(len(sq) - 1 - pos_u) if pos_u is not None else None,
@@ -417,6 +729,13 @@ class LearnedContext:
                 ds_hits += 1
         downstream_recent = ds_sum if ds_hits > 0 else None
 
+        # Corridor topology (outdoor / open-cut / river crossings / CBTC; graceful NaN if stations absent)
+        frac_out, frac_oc, n_riv, cbtc_frac = self.topology.corridor_stats(path)
+        # Downstream merge junction pressure along u -> d
+        n_merges, m_max_lat, m_min_gap, m_pressure = self._merge_pressure_along(path, t_eval, ego_track=ts.get("ego_trk"))
+        # Destination recent dwell in (t_eval - 1800, t_eval]
+        dest_dwell = self._recent_dwell_mean(d, t_eval, 1800.0)
+
         feed_eta_d = train.eta_at(d)
         feed_excess = (feed_eta_d - (float(sched_d) + ts["lat_u"])) if feed_eta_d is not None else None
         sq = ts["seq"]
@@ -429,6 +748,7 @@ class LearnedContext:
             return nan if v is None else float(v)
 
         return {
+            "trip_key": key,
             "route_id": route_id, "direction": dr, "u": u, "d": d, "t": float(t_eval),
             "k": k, "sched_run_sec": float(sched_run),
             "sched_sec_per_stop": float(sched_run) / max(float(k), 1.0),
@@ -444,6 +764,28 @@ class LearnedContext:
             "route_recent_lateness": f(ts["route_recent"]), "net_recent_lateness": f(ts["net_recent"]),
             "route_arrivals_30": float(ts["n_route"]),
             "pos_u": f(ts["pos_u"]), "stops_to_end": f(ts["stops_to_end"]), "d_is_last": f(d_is_last),
+            # 27 production physics features (weather interactions populated in batch_live_features)
+            "trk_gap_ahead": f(ts["trk_gap_ahead"]),
+            "trk_leader_lateness": f(ts["trk_leader_lateness"]),
+            "trk_leader_diff_route": f(ts["trk_leader_diff_route"]),
+            "trk_leader2_lateness": f(ts["trk_leader2_lateness"]),
+            "trk_gap_ratio": f(ts["trk_gap_ratio"]),
+            "n_merges_ahead": float(n_merges),
+            "merge_other_max_lateness": f(m_max_lat),
+            "merge_other_min_gap": f(m_min_gap),
+            "merge_pressure_score": float(m_pressure),
+            "frac_outdoor_ahead": float(frac_out),
+            "frac_open_cut_ahead": float(frac_oc),
+            "n_river_crossings_ahead": float(n_riv),
+            "cbtc_frac_ahead": float(cbtc_frac),
+            "inbound_lateness": f(ts["inbound_lateness"]),
+            "layover_slack": f(ts["layover_slack"]),
+            "turnaround_excess": float(ts["turnaround_excess"]),
+            "recent_stop_dwell_sec": f(ts["recent_stop_dwell_sec"]),
+            "dest_recent_dwell_sec": f(dest_dwell),
+            "headway_excess_sec": float(ts["headway_excess_sec"]),
+            "station_activity": float(ts["station_activity"]),
+            "newell_crowding_pressure": float(ts["newell_crowding_pressure"]),
             "_hop_path": path, "_sched_d": float(sched_d), "_feed_eta": feed_eta_d,
         }
 
@@ -496,7 +838,8 @@ class LearnedContext:
             pred = self.model.predict(X)
             fusion = getattr(self.model, "fusion_model", None)
             use_fusion = fusion is not None and getattr(fusion, "ready", False)
-            can_blend = "feed_excess" not in self.model.features
+            model_feats = getattr(self.model, "features", ())
+            can_blend = "feed_excess" not in model_feats
             dwell_so_far = float(train.since_update_sec) if train.since_update_sec is not None else float("nan")
             st_code = STATUS_CODE.get(str(train.pos_status or ""), float("nan"))
             rc = float(ROUTE_CODE.get(str(train.route_id), len(ROUTES)))

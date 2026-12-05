@@ -573,6 +573,9 @@ def batch_live_features(rows: list[dict], ctx: FeatureContext) -> pd.DataFrame:
     df["route_code"] = df["route_id"].map(lambda r: ROUTE_CODE.get(str(r), len(ROUTES)))
     df["direction_code"] = df["direction"].map({"N": 0, "S": 1}).fillna(2).astype(int)
     df = _fill_derived_features(df)
+    if "frac_outdoor_ahead" in df.columns:
+        from .physics import attach_weather_physics_interactions
+        attach_weather_physics_interactions(df)
     for c in FEATURES:
         if c not in df.columns:
             df[c] = np.nan

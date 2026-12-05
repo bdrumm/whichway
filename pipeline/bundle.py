@@ -34,6 +34,7 @@ import pandas as pd
 
 from mta_delay_insights import lake as lk
 from mta_delay_insights.lake import ACTION, ARCHIVE, CLOUD, COLLECTOR_SOURCES, MAC, Lake
+from mta_delay_insights.models.track_graph import verify_fp16_binary
 from mta_delay_insights.realtime import client_model as cm
 from mta_delay_insights.sources.gtfs_static import NY_TZ
 
@@ -42,7 +43,17 @@ from .gtfs import GTFSCache
 
 log = logging.getLogger("bundle")
 
-MODEL_FILES = ("client_model.json", "delay_model.json", "arrival.card.json", "client_gbdt.json", "client_gbdt.json.gz")
+MODEL_FILES = (
+    "client_model.json",
+    "delay_model.json",
+    "arrival.card.json",
+    "client_gbdt.json",
+    "client_gbdt.json.gz",
+    "track_graph.card.json",
+    "track_graph.meta.json",
+    "track_graph_fp16.bin",
+)
+TRACK_GRAPH_BIN = "track_graph_fp16.bin"
 MANIFEST = "model_manifest.json"
 # a key or a text that marks something trip-derived; none may be in a published file
 PRIVATE_KEYS = {"legs", "legs_collector", "rider", "rider_notes", "install_id", "installid", "trips", "observations", "traces"}
@@ -113,8 +124,17 @@ def private_findings(bundle: Path) -> list[str]:
     for p in sorted(bundle.iterdir()):
         if p.name.startswith("."):      # git's own files: the Action checks the models branch out as a worktree, which leaves a .git file
             continue
-        if p.is_file() and not (p.suffix in (".json", ".md") or p.name.endswith(".json.gz")):
-            out.append(f"{p.name}: not a JSON table")
+        if not p.is_file():
+            continue
+        if p.suffix in (".json", ".md") or p.name.endswith(".json.gz"):
+            continue
+        if p.name == TRACK_GRAPH_BIN:
+            meta_p = bundle / "track_graph.meta.json"
+            ok_bin, reason = verify_fp16_binary(p, meta_p if meta_p.exists() else None)
+            if not ok_bin:
+                out.append(f"{p.name}: invalid track_graph_fp16 binary ({reason})")
+            continue
+        out.append(f"{p.name}: not a JSON table")
     return out
 
 
@@ -161,6 +181,19 @@ def default_client_gbdt(explicit: Path | str | None = None, search_dir: Path | N
     if not cands:
         return None
     return max(cands, key=lambda p: p.stat().st_mtime)
+
+
+def default_track_graph_dir(explicit: Path | str | None = None, search_dir: Path | None = None) -> Path | None:
+    """Locate optional TrackGraphNet export directory containing ``track_graph.card.json`` / ``track_graph_fp16.bin``."""
+    if explicit is not None:
+        p = Path(explicit)
+        return p.parent if p.is_file() else p
+    base = Path(search_dir) if search_dir is not None else Path("data/models_lake")
+    for cand in (base / "track_graph", base):
+        if cand.exists() and cand.is_dir():
+            if any((cand / fn).exists() for fn in ("track_graph.card.json", "track_graph.meta.json", TRACK_GRAPH_BIN)):
+                return cand
+    return None
 
 
 def _sample_trips(df: pd.DataFrame, cap: int, seed: int = 1) -> pd.DataFrame:
@@ -244,7 +277,7 @@ def _load_day_level_arrivals(lake: Lake, start: date, last: date) -> tuple[pd.Da
 
 def build(lake: Lake, static, out: Path, days: int = 45, carry_rows: int = 1_500_000, now: datetime | None = None,
           delay_model: Path | str | None = None, arrival_card: Path | str | None = None,
-          client_gbdt: Path | str | None = None) -> dict:
+          client_gbdt: Path | str | None = None, track_graph_dir: Path | str | None = None) -> dict:
     now = now or datetime.now(NY_TZ)
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
@@ -267,6 +300,7 @@ def build(lake: Lake, static, out: Path, days: int = 45, carry_rows: int = 1_500
     matched = cm._match_for_model(carry_arr, static, max_rows=carry_rows)
     lateness_carry = cm.fit_lateness_carry(carry_arr, static, max_rows=carry_rows, _matched=matched)
     segment_excess = cm.fit_segment_profiles(carry_arr, static, max_rows=carry_rows, _matched=matched)
+    hold_hazard = cm.fit_hold_hazard(holds, static, stations=lake.root)
     client = {
         "version": cm.VERSION,
         "generated_at": now.isoformat(),
@@ -295,6 +329,8 @@ def build(lake: Lake, static, out: Path, days: int = 45, carry_rows: int = 1_500
             "source": "lake",
         },
     }
+    if hold_hazard is not None:
+        client["hold_hazard"] = hold_hazard
     (out / "client_model.json").write_text(json.dumps(client, default=str))
     log.info("client model fitted in %.0fs: eta n=%d routes=%d, holds=%d, carry n=%d routes=%d, seg_excess n=%d routes=%d",
              time.time() - t0, client["eta_calibration"]["n"], len(client["eta_calibration"]["by_route"]),
@@ -306,6 +342,7 @@ def build(lake: Lake, static, out: Path, days: int = 45, carry_rows: int = 1_500
             "eta_samples": client["eta_calibration"]["n"],
             "routes_calibrated": len(client["eta_calibration"]["by_route"]),
             "holds": client["hold_survival"]["n_holds"],
+            "has_hold_hazard": hold_hazard is not None,
             "carry_pairs": client["lateness_carry"]["n"],
             "routes_carry": len(client["lateness_carry"]["by_route"]),
             "segment_excess_obs": segment_excess["n"],
@@ -319,6 +356,25 @@ def build(lake: Lake, static, out: Path, days: int = 45, carry_rows: int = 1_500
         (out / "delay_model.json").write_text(json.dumps(strip_private(dm), default=str))
         summary["delay_model"] = {k: dm.get(k) for k in ("generated", "generated_at", "n_alerts", "n_events", "version") if k in dm}
         summary["delay_model"]["source_path"] = dm_path.name
+        hm = dm.get("hazard_model")
+        if isinstance(hm, dict) and hm.get("type") == "discrete_logistic_hazard":
+            hm_summary = {
+                "type": hm.get("type"),
+                "n_train": hm.get("n_train"),
+                "n_events": hm.get("n_events"),
+                "n_bins": hm.get("n_bins"),
+                "bin_sec": hm.get("bin_sec"),
+                "n_covariates": len(hm.get("covariates") or []),
+                "bytes": len(json.dumps(hm).encode("utf-8")),
+            }
+            ho_hm = (dm.get("holdout") or {}).get("hazard_model")
+            if isinstance(ho_hm, dict):
+                hm_summary["holdout_c_index"] = ho_hm.get("c_index")
+                h30 = (ho_hm.get("by_horizon") or {}).get("30") or {}
+                hm_summary["holdout_brier_30m"] = h30.get("brier")
+                hm_summary["holdout_ece_30m"] = h30.get("ece")
+            summary["delay_model"]["hazard_model"] = hm_summary
+            summary["hazard_model"] = hm_summary
     card_path = default_arrival_card(arrival_card)
     if card_path.exists():
         card = strip_private(json.loads(card_path.read_text()))
@@ -349,6 +405,41 @@ def build(lake: Lake, static, out: Path, days: int = 45, carry_rows: int = 1_500
             "bytes": len(raw_bytes),
             "gzip_bytes": len(gz_bytes),
         }
+    # Optional TrackGraphNet artifacts (track_graph.card.json, track_graph.meta.json, verified track_graph_fp16.bin)
+    tg_dir = default_track_graph_dir(track_graph_dir, search_dir=gbdt_search_dir)
+    if tg_dir is not None and tg_dir.exists():
+        tg_summary: dict = {}
+        tg_card_src = tg_dir / "track_graph.card.json"
+        if tg_card_src.exists():
+            tg_card = strip_private(json.loads(tg_card_src.read_text(encoding="utf-8")))
+            (out / "track_graph.card.json").write_text(json.dumps(tg_card, default=str), encoding="utf-8")
+            tg_ev = tg_card.get("evaluation") or {}
+            tg_summary.update({
+                "status": tg_card.get("status"),
+                "trained_at": tg_card.get("trained_at"),
+                "n_train": tg_card.get("n_train"),
+                "n_params": tg_card.get("n_params"),
+                "mae_model": tg_ev.get("mae_model"),
+                "mae_schedule": tg_ev.get("mae_schedule"),
+                "coverage_p10_p90": tg_ev.get("coverage_p10_p90"),
+                "crossing_rate": tg_ev.get("crossing_rate"),
+            })
+        tg_meta_src = tg_dir / "track_graph.meta.json"
+        if tg_meta_src.exists():
+            tg_meta = strip_private(json.loads(tg_meta_src.read_text(encoding="utf-8")))
+            (out / "track_graph.meta.json").write_text(json.dumps(tg_meta, default=str), encoding="utf-8")
+            tg_summary["has_meta"] = True
+            tg_summary.setdefault("n_params", tg_meta.get("n_params"))
+        tg_bin_src = tg_dir / TRACK_GRAPH_BIN
+        if tg_bin_src.exists():
+            ok_bin, reason = verify_fp16_binary(tg_bin_src, tg_meta_src if tg_meta_src.exists() else None)
+            if not ok_bin:
+                raise SystemExit(f"refusing invalid {TRACK_GRAPH_BIN} ({reason})")
+            shutil.copyfile(tg_bin_src, out / TRACK_GRAPH_BIN)
+            tg_summary["has_fp16"] = True
+            tg_summary["fp16_bytes"] = (out / TRACK_GRAPH_BIN).stat().st_size
+        if tg_summary:
+            summary["track_graph"] = tg_summary
     cov = lake.coverage()
     manifest = {
         "version": now.strftime("%Y%m%dT%H%M%SZ") if now.tzinfo is None else now.astimezone(NY_TZ).strftime("%Y%m%d-%H%M"),
@@ -361,7 +452,7 @@ def build(lake: Lake, static, out: Path, days: int = 45, carry_rows: int = 1_500
     for p in sorted(out.iterdir()):
         if not p.is_file() or p.name == MANIFEST:
             continue
-        if p.suffix == ".json" or p.name.endswith(".json.gz"):
+        if p.suffix == ".json" or p.name.endswith(".json.gz") or p.name == TRACK_GRAPH_BIN:
             manifest["files"][p.name] = {"sha256": sha256(p), "bytes": p.stat().st_size}
     (out / MANIFEST).write_text(json.dumps(manifest, indent=1, default=str))
     bad = private_findings(out)
@@ -487,6 +578,30 @@ def gate(bundle_dir: Path | str, prev_bundle_dir: Path | str | None = None, *,
             except Exception as exc:
                 failures.append(f"{gname} unreadable: {exc}")
 
+    # 3b. Optional TrackGraphNet FP16 binary + card sanity checks (backward-compatible when absent)
+    if TRACK_GRAPH_BIN in (manifest.get("files") or {}):
+        meta_p = bundle / "track_graph.meta.json"
+        ok_bin, reason = verify_fp16_binary(bundle / TRACK_GRAPH_BIN, meta_p if meta_p.exists() else None)
+        if not ok_bin:
+            failures.append(f"{TRACK_GRAPH_BIN} invalid ({reason})")
+    tg_card_path = bundle / "track_graph.card.json"
+    if tg_card_path.exists():
+        try:
+            tg_card = json.loads(tg_card_path.read_text(encoding="utf-8"))
+            if isinstance(tg_card, dict) and tg_card.get("status") == "ok":
+                tg_ev = tg_card.get("evaluation") or {}
+                tmae = tg_ev.get("mae_model")
+                tcov = tg_ev.get("coverage_p10_p90")
+                tcross = tg_ev.get("crossing_rate")
+                if tmae is not None and (not _finite(tmae) or float(tmae) <= 0.0):
+                    failures.append(f"track_graph invalid mae_model={tmae}")
+                if tcov is not None and (not _finite(tcov) or not (min_coverage <= float(tcov) <= max_coverage)):
+                    failures.append(f"track_graph coverage_p10_p90={tcov} outside [{min_coverage}, {max_coverage}]")
+                if tcross is not None and (not _finite(tcross) or float(tcross) > 0.0):
+                    failures.append(f"track_graph crossing_rate={tcross} > 0")
+        except Exception as exc:
+            failures.append(f"track_graph.card.json unreadable: {exc}")
+
     # 4. Optional arrival.card.json sanity & held-out regression gate vs previous bundle
     card_path = bundle / "arrival.card.json"
     card = None
@@ -579,7 +694,10 @@ def install(bundle: Path, site_data: Path, max_age_days: float = AGE_MAX_DAYS, n
     copied = []
     for name in m["files"]:
         src = bundle / name
-        dst = site_data / "models" / name if name == "arrival.card.json" else site_data / name
+        if name in ("arrival.card.json", "track_graph.card.json", "track_graph.meta.json", TRACK_GRAPH_BIN):
+            dst = site_data / "models" / name
+        else:
+            dst = site_data / name
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(src, dst)
         copied.append(dst.as_posix())
@@ -769,6 +887,7 @@ def main(argv=None) -> int:
     b.add_argument("--delay-model", default=None, help="delay lifecycle model JSON (default: data/models_lake/delay_model.json if newer, else data/delay_model.json)")
     b.add_argument("--arrival-card", default=None, help="arrival model card JSON (default: data/models_lake/arrival.card.json if newer, else data/arrival.card.json)")
     b.add_argument("--client-gbdt", default=None, help="optional Tier 2 compact client GBDT JSON(.gz) (default: data/models_lake/client_gbdt.json[.gz])")
+    b.add_argument("--track-graph", default=None, help="optional TrackGraphNet export dir (default: data/models_lake/track_graph)")
     c = sub.add_parser("check")
     c.add_argument("--bundle", default="data/bundle")
     g = sub.add_parser("gate")
@@ -809,6 +928,7 @@ def main(argv=None) -> int:
         m = build(
             Lake(args.lake), static, Path(args.out), days=args.days, carry_rows=args.carry_rows,
             delay_model=args.delay_model, arrival_card=args.arrival_card, client_gbdt=args.client_gbdt,
+            track_graph_dir=args.track_graph,
         )
         print(json.dumps({k: m[k] for k in ("version", "built_at", "lake", "models")}, indent=1, default=str))
         return 0
