@@ -6,14 +6,18 @@ struct ContentView: View {
     @Environment(\.scenePhase) private var scenePhase
     /// The first launch: the welcome sheet says that sharing trips is on, with the switch to turn it off.
     @State private var welcome = !WelcomeView.shown
+    @State private var selectedTab = 0
 
     var body: some View {
-        TabView {
-            PlannerView().tabItem { Label("Go", systemImage: "tram.fill") }
-            LineBoardView().tabItem { Label("Route", systemImage: "point.topleft.down.to.point.bottomright.curvepath") }
-            SettingsView().tabItem { Label("Settings", systemImage: "gearshape") }
+        TabView(selection: $selectedTab) {
+            PlannerView().tabItem { Label("Go", systemImage: "tram.fill") }.tag(0)
+            LineBoardView().tabItem { Label("Route", systemImage: "point.topleft.down.to.point.bottomright.curvepath") }.tag(1)
+            SettingsView().tabItem { Label("Settings", systemImage: "gearshape") }.tag(2)
         }
         .sheet(isPresented: $welcome) { WelcomeView() }
+        .onChange(of: OutlookService.shared.pendingTrip) { _, pending in
+            if pending != nil { selectedTab = 0 }
+        }
         .onChange(of: scenePhase) { _, phase in
             switch phase {
             case .active:

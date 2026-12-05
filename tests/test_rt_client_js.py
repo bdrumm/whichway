@@ -331,3 +331,36 @@ console.log(JSON.stringify({{ raw: raw.journeys[0].best, modeled: modPlan.journe
     assert out["modeled"]["legs"][0]["ride_source"] == "client_model"
     assert out["modeled"]["arrive_ts"] > out["raw"]["arrive_ts"] + 60
     assert out["modeled"]["total_lo_sec"] <= out["modeled"]["total_sec"] <= out["modeled"]["total_hi_sec"]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_js_compact_gbdt_golden_fixture_matches_python(tmp_path):
+    from mta_delay_insights.models.arrival import eval_compact_gbdt
+
+    fixture = ROOT / "ios" / "WhichWayCore" / "Tests" / "WhichWayCoreTests" / "Fixtures" / "compact_gbdt_fixture.json"
+    doc = json.loads(fixture.read_text())
+    mod = tmp_path / "rt-client.mjs"
+    shutil.copy(ROOT / "site" / "rt-client.js", mod)
+    script = tmp_path / "gbdt.mjs"
+    script.write_text(f"""
+import {{ evalCompactGBDT }} from "{mod.as_uri()}";
+import {{ readFileSync }} from "node:fs";
+const doc = JSON.parse(readFileSync({json.dumps(str(fixture))}, "utf8"));
+const featNames = doc.model.features;
+const out = doc.cases.map(c => ({{
+  name: c.name,
+  byDict: evalCompactGBDT(doc.model, c.features),
+  byArray: evalCompactGBDT(doc.model, featNames.map(f => c.features[f] ?? null)),
+}}));
+console.log(JSON.stringify(out));
+""")
+    rows = json.loads(subprocess.run(["node", str(script)], capture_output=True, text=True, check=True).stdout)
+    assert len(rows) == len(doc["cases"])
+    for row, c in zip(rows, doc["cases"]):
+        py = eval_compact_gbdt(doc["model"], c["features"])
+        for mode in ("byDict", "byArray"):
+            got = row[mode]
+            assert got["p10"] <= got["p50"] <= got["p90"]
+            for q in ("p10", "p50", "p90"):
+                assert got[q] == pytest.approx(py[q], abs=1e-4), f"{c['name']} ({mode}) {q}"
+                assert got[q] == pytest.approx(c["expected"][q], abs=1e-4), f"{c['name']} ({mode}) fixture {q}"

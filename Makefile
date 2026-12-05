@@ -8,7 +8,7 @@ PYTHON := $(VENV)/bin/python
 SITE ?= _site
 PORT ?= 8000
 
-.PHONY: help local venv gtfs site-synthetic site data-branch map-dev serve serve-agent model test relay-test relay-deploy relay-health ios ios-build ios-test ios-ipa ios-testflight ios-organizer ios-fixtures ios-seed lake lake-status lake-nightly lake-sql model-lake bundle bundle-publish replay mirror r2-status
+.PHONY: help local venv gtfs site-synthetic site data-branch map-dev serve serve-agent model test relay-test relay-deploy relay-health ios ios-build ios-test ios-ipa ios-testflight ios-organizer ios-fixtures ios-seed lake lake-status lake-nightly lake-sql model-lake bundle bundle-gate bundle-publish nightly doctor replay mirror r2-status
 
 help:
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{ printf "  %-16s %s\n", $$1, $$2 }'
@@ -59,11 +59,20 @@ lake-nightly: ## Install a launchd agent that runs `make lake` every night at 03
 model-lake: gtfs ## Train the arrival model from the lake (months of history) into data/models_lake; END=YYYY-MM-DD TEST_FROM=YYYY-MM-DD narrow it, JOBS=N sets the row build's worker processes
 	$(PYTHON) -m pipeline.train_model --lake data/lake --out data/models_lake --cache data/models_lake/rows.pkl $(if $(START),--start $(START)) $(if $(END),--end $(END)) $(if $(TEST_FROM),--test-from $(TEST_FROM)) $(if $(JOBS),--jobs $(JOBS)) --skip-ablation --max-iter 1500 --max-leaf-nodes 255 --min-samples-leaf 200
 
-bundle: gtfs ## Build the model bundle the site and the app take from this Mac (data/bundle): the client engine's tables from the lake, the delay model, the arrival model's card
-	$(PYTHON) -m pipeline.bundle build --lake data/lake --out data/bundle
+bundle: gtfs ## Build the model bundle the site and the app take from this Mac (data/bundle): multi-pick GTFS client tables, delay model, arrival card, optional compact GBDT
+	$(PYTHON) -m pipeline.bundle build --lake data/lake --gtfs-cache data/gtfs --out data/bundle
 
-bundle-publish: ## Push data/bundle to the models branch; the hourly site build installs it and the app reads it from the published site
-	$(PYTHON) -m pipeline.bundle publish --bundle data/bundle
+bundle-gate: ## Run the model bundle release gate (privacy, route count, bands, hold bounds, regression vs models-branch)
+	$(PYTHON) -m pipeline.bundle gate --bundle data/bundle $(if $(wildcard models-branch/model_manifest.json),--prev models-branch)
+
+bundle-publish: ## Push data/bundle to the models branch (enforces release gate); the hourly site build installs it
+	$(PYTHON) -m pipeline.bundle publish --bundle data/bundle $(if $(wildcard models-branch/model_manifest.json),--prev models-branch)
+
+nightly: ## Zero-touch overnight Mac ops (local-only by default; pass NIGHTLY_ARGS='--auto-publish' to push)
+	scripts/nightly_ops.sh $(NIGHTLY_ARGS)
+
+doctor: ## Quick operational health check: lake span/gaps, bundle age, SQLite size/indexes, GTFS picks, model card MAE
+	@$(PYTHON) -m pipeline.bundle doctor
 
 
 trips: ## Pull the phone's trips (when it is connected), merge them with the uploads, review them against the trains → data/trips/trip_review.md (IMPORT=file.json takes an export from the app)

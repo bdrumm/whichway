@@ -304,7 +304,23 @@ def fit_hold_survival(holds: pd.DataFrame | None, static=None, hold_sec: float =
             polls = pd.to_numeric(h["polls"], errors="coerce")
             h = h[polls.isna() | (polls > 1)]
         if static is not None and not h.empty and "route_id" in h and "stop_id" in h:
-            term_pairs = _all_trip_terminal_pairs(static, h["route_id"].dropna().unique())
+            routes_u = h["route_id"].dropna().unique()
+            if callable(static):
+                term_pairs: set[tuple[str, str]] = set()
+                seen_ids: set[int] = set()
+                hold_dates = set()
+                if "stopped_from_ts" in h.columns:
+                    for ts_v in pd.to_numeric(h["stopped_from_ts"], errors="coerce").dropna().tolist():
+                        hold_dates.add(datetime.fromtimestamp(float(ts_v), NY_TZ).date())
+                if not hold_dates:
+                    hold_dates.add(datetime.now(NY_TZ).date())
+                for d_h in sorted(hold_dates):
+                    st_d = static(d_h)
+                    if st_d is not None and id(st_d) not in seen_ids:
+                        seen_ids.add(id(st_d))
+                        term_pairs |= _all_trip_terminal_pairs(st_d, routes_u)
+            else:
+                term_pairs = _all_trip_terminal_pairs(static, routes_u)
             if term_pairs:
                 keep = [(str(r), str(s)) not in term_pairs for r, s in zip(h["route_id"], h["stop_id"])]
                 h = h[keep]
@@ -423,24 +439,35 @@ def fit_lateness_carry(arrivals: pd.DataFrame | None, static, max_rows: int = 20
     m = _matched if _matched is not None else _match_for_model(arrivals, static, max_rows)
     if m.empty:
         return out
-    seq_cache: dict[tuple[str, str], dict[str, int]] = {}
+    seq_cache: dict[tuple[int, str, str], dict[str, int]] = {}
+    sd_static_cache: dict = {}
+    static_is_callable = callable(static)
 
-    def seq_index(route: str, direction: str) -> dict[str, int]:
-        key = (route, direction)
+    def seq_index(route: str, direction: str, sd=None) -> dict[str, int]:
+        st = static
+        if static_is_callable:
+            if sd not in sd_static_cache:
+                sd_static_cache[sd] = static(sd) if sd is not None else None
+            st = sd_static_cache[sd]
+        if st is None:
+            return {}
+        key = (id(st), route, direction)
         if key not in seq_cache:
             try:
-                seq_cache[key] = {s: i for i, s in enumerate(static.canonical_stop_sequence(route, direction))}
+                seq_cache[key] = {s: i for i, s in enumerate(st.canonical_stop_sequence(route, direction))}
             except Exception:
                 seq_cache[key] = {}
         return seq_cache[key]
 
     pairs: dict[str, dict[int, list[tuple[float, float]]]] = {}
     pairs_band: dict[tuple[str, str], dict[int, list[tuple[float, float]]]] = {}
+    has_sd = "service_date" in m.columns
     for (tk, route, direction), g in m.groupby(["trip_key", "route_id", "direction"], sort=False):
         if not isinstance(route, str) or len(g) < 2:
             continue
-        idx = seq_index(route, str(direction or "N"))
         g = g.sort_values("arrival_ts")
+        sd = g["service_date"].iloc[0] if has_sd else datetime.fromtimestamp(float(g["arrival_ts"].iloc[0]), NY_TZ).date()
+        idx = seq_index(route, str(direction or "N"), sd)
         pos = [idx.get(s) for s in g["stop_id"]]
         lat = g["lateness_sec"].astype(float).tolist()
         ts = g["arrival_ts"].astype(float).tolist()
@@ -524,13 +551,22 @@ def fit_segment_profiles(arrivals: pd.DataFrame | None, static, max_rows: int = 
     m = _matched if _matched is not None else _match_for_model(arrivals, static, max_rows)
     if m.empty:
         return out
-    seq_cache: dict[tuple[str, str], dict[str, int]] = {}
+    seq_cache: dict[tuple[int, str, str], dict[str, int]] = {}
+    sd_static_cache: dict = {}
+    static_is_callable = callable(static)
 
-    def seq_index(route: str, direction: str) -> dict[str, int]:
-        key = (route, direction)
+    def seq_index(route: str, direction: str, sd=None) -> dict[str, int]:
+        st = static
+        if static_is_callable:
+            if sd not in sd_static_cache:
+                sd_static_cache[sd] = static(sd) if sd is not None else None
+            st = sd_static_cache[sd]
+        if st is None:
+            return {}
+        key = (id(st), route, direction)
         if key not in seq_cache:
             try:
-                seq_cache[key] = {s: i for i, s in enumerate(static.canonical_stop_sequence(route, direction))}
+                seq_cache[key] = {s: i for i, s in enumerate(st.canonical_stop_sequence(route, direction))}
             except Exception:
                 seq_cache[key] = {}
         return seq_cache[key]
@@ -540,13 +576,15 @@ def fit_segment_profiles(arrivals: pd.DataFrame | None, static, max_rows: int = 
     all_r: dict[str, list[float]] = {}
     all_rb: dict[tuple[str, str], list[float]] = {}
     n_obs = 0
+    has_sd = "service_date" in m.columns
     for (_, route, direction), g in m.groupby(["trip_key", "route_id", "direction"], sort=False):
         if not isinstance(route, str) or len(g) < 2:
             continue
-        idx = seq_index(route, str(direction or "N"))
+        g = g.sort_values("arrival_ts")
+        sd = g["service_date"].iloc[0] if has_sd else datetime.fromtimestamp(float(g["arrival_ts"].iloc[0]), NY_TZ).date()
+        idx = seq_index(route, str(direction or "N"), sd)
         if not idx:
             continue
-        g = g.sort_values("arrival_ts")
         stops = g["stop_id"].astype(str).tolist()
         pos = [idx.get(s) for s in stops]
         lat = g["lateness_sec"].astype(float).tolist()

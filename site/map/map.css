@@ -1,4 +1,4 @@
-/* Whichway Atlas: a full-window map with docked panels (palette and chart styles come from ../styles.css). */
+/* WhichWay Atlas: a full-window map with docked panels (palette and chart styles come from ../styles.css). */
 body.atlas { --head-h: 56px; --dock-w: 400px; --tl-h: 104px; --ink: var(--text-primary);
   font-family: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif; font-size: 14px; height: 100vh; height: 100dvh; overflow: hidden; background: var(--surface-1); }
 .mono, .num, .clock { font-family: "IBM Plex Mono", ui-monospace, Menlo, monospace; font-variant-numeric: tabular-nums; }

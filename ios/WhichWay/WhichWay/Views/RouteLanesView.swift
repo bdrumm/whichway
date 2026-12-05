@@ -50,6 +50,13 @@ struct RouteLanesView: View {
                         sharedUntil: l.isCurrent ? nil : l.partsTs, marks: l.isCurrent ? marks : [],
                         holdTailTs: l.isCurrent ? holdTailTs : nil, arriveTs: l.arriveTs)
             }
+            if l.isCurrent, let n = note, !n.isEmpty {
+                Text(n)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         if l.isCurrent {
             card

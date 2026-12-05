@@ -824,3 +824,47 @@ export function predictBoard(lb, line, model, now) {
   if (input.some(t => t.position && (t.position.holding || t.position.stalled))) { out.hold_persists = predictLine(input, line, model, now, "hold_persists"); out.clears_now = predictLine(input, line, model, now, "clears_now"); }
   return out;
 }
+
+/** Portable Tier 2 compact multi-quantile GBDT evaluator (format: vector_leaf_gbdt_q16).
+ *  Mirrors mta_delay_insights/models/arrival.py:eval_compact_gbdt and Swift CompactGBDT.evaluate bit-for-bit.
+ *  ``features`` may be a plain object ({name: value | null}) or an array ordered to match ``model.features``. */
+export function evalCompactGBDT(model, features) {
+  const featNames = model.features || [];
+  const base = model.base_score || [0, 0, 0];
+  const leafScale = Number(model.leaf_scale);
+  const trees = model.trees || [];
+  const cqrByK = model.cqr_by_k || {};
+  const cqrGlobal = model.cqr_global || [0, 0];
+  const kIdx = featNames.indexOf("k");
+  const isArr = Array.isArray(features);
+  const vals = new Float64Array(featNames.length);
+  for (let i = 0; i < featNames.length; i++) {
+    const raw = isArr ? features[i] : (features ? features[featNames[i]] : null);
+    vals[i] = (raw == null || Number.isNaN(Number(raw))) ? NaN : Math.fround(Number(raw));
+  }
+  let s0 = Number(base[0]), s1 = Number(base[1]), s2 = Number(base[2]);
+  for (let ti = 0; ti < trees.length; ti++) {
+    const tr = trees[ti];
+    const f = tr.f, t = tr.t, l = tr.l, r = tr.r, d = tr.d, w = tr.w;
+    let node = 0;
+    while (f[node] >= 0) {
+      const v = vals[f[node]];
+      if (v !== v) node = d[node] ? l[node] : r[node];
+      else if (v < t[node]) node = l[node];
+      else node = r[node];
+    }
+    const li = l[node] * 3;
+    s0 += w[li] * leafScale;
+    s1 += w[li + 1] * leafScale;
+    s2 += w[li + 2] * leafScale;
+  }
+  let p10 = s0 <= s1 ? s0 : s1, p50 = s1, p90 = s2 >= s1 ? s2 : s1;
+  let adj = cqrGlobal;
+  if (kIdx >= 0 && vals[kIdx] === vals[kIdx]) {
+    const hit = cqrByK[String(Math.trunc(vals[kIdx]))];
+    if (hit && hit.length >= 2) adj = hit;
+  }
+  p10 = Math.min(p10 - Number(adj[0]), p50);
+  p90 = Math.max(p90 + Number(adj[1]), p50);
+  return { p10, p50, p90 };
+}

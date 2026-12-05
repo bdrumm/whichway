@@ -147,15 +147,18 @@ struct PlannerView: View {
         .onAppear {
             if loc.authorized { loc.startTracking() }
             if !routeStarted { TripActivityService.shared.endAll() }
+            applyPendingOutlook()
             recompute()
             applyHabit()
             autoApply()
         }
+        .onChange(of: OutlookService.shared.pendingTrip) { _, _ in applyPendingOutlook() }
         // a station picked (the nearest one resolved, a commute applied) or the station map in: the rider may be
         // standing at the origin already, so the route starts now rather than at the next fix or poll
         .onChange(of: originId) { _, _ in resetTrip(); recompute(); checkArrival() }
         .onChange(of: destId) { _, _ in resetTrip(); recompute(); checkArrival() }
         .onChange(of: data.staticVersion) { _, _ in
+            applyPendingOutlook()
             recompute()
             autoApply()
             applyHabit()
@@ -1759,6 +1762,18 @@ struct PlannerView: View {
         } else {
             withAnimation(.easeInOut(duration: 0.2)) { selectedPath = id }
         }
+    }
+
+    /// Opens the trip tapped from a Commute Outlook notification (`outlookOrigin` -> `outlookDest`).
+    private func applyPendingOutlook() {
+        guard let pending = OutlookService.shared.consumePendingTrip() else { return }
+        let o = data.index?.station(pending.origin)?.id ?? pending.origin
+        let d = data.index?.station(pending.dest)?.id ?? pending.dest
+        originId = o
+        destId = d
+        pickedByHand()
+        page = 0
+        recompute()
     }
 
     /// The rider keeps their route: this faster one stays away unless it gets two minutes better still.

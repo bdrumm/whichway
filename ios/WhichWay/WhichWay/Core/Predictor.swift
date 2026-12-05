@@ -577,3 +577,104 @@ enum Predictor {
         return out
     }
 }
+
+// MARK: - Tier 2 Compact GBDT Evaluator
+
+/// One flat-array decision tree in `vector_leaf_gbdt_q16` format.
+struct CompactGBDTTree: Decodable, Equatable {
+    var f: [Int]
+    var t: [Double]
+    var l: [Int]
+    var r: [Int]
+    var d: [Int]
+    var w: [Int]
+}
+
+/// Portable Tier 2 quantized flat-array multi-quantile GBDT (`client_gbdt.json`).
+/// Mirrors `mta_delay_insights/models/arrival.py` (`eval_compact_gbdt`) and `site/rt-client.js` (`evalCompactGBDT`)
+/// bit-for-bit, including IEEE-754 float32 threshold matching and horizon-stratified additive CQR.
+struct CompactGBDT: Decodable, Equatable {
+    var version: Int = 1
+    var format: String = "vector_leaf_gbdt_q16"
+    var features: [String]
+    var quantiles: [Double] = [0.1, 0.5, 0.9]
+    var baseScore: [Double]
+    var leafScale: Double
+    var cqrByK: [String: [Double]] = [:]
+    var cqrGlobal: [Double] = [0.0, 0.0]
+    var trees: [CompactGBDTTree]
+
+    enum CodingKeys: String, CodingKey {
+        case version, format, features, quantiles
+        case baseScore = "base_score"
+        case leafScale = "leaf_scale"
+        case cqrByK = "cqr_by_k"
+        case cqrGlobal = "cqr_global"
+        case trees
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        version = try c.decodeIfPresent(Int.self, forKey: .version) ?? 1
+        format = try c.decodeIfPresent(String.self, forKey: .format) ?? "vector_leaf_gbdt_q16"
+        features = try c.decode([String].self, forKey: .features)
+        quantiles = try c.decodeIfPresent([Double].self, forKey: .quantiles) ?? [0.1, 0.5, 0.9]
+        baseScore = try c.decode([Double].self, forKey: .baseScore)
+        leafScale = try c.decode(Double.self, forKey: .leafScale)
+        cqrByK = try c.decodeIfPresent([String: [Double]].self, forKey: .cqrByK) ?? [:]
+        cqrGlobal = try c.decodeIfPresent([Double].self, forKey: .cqrGlobal) ?? [0.0, 0.0]
+        trees = try c.decode([CompactGBDTTree].self, forKey: .trees)
+    }
+
+    /// Evaluate a feature dictionary where `nil` or absent keys represent missing (NaN) values.
+    func evaluate(features featureMap: [String: Double?]) -> (p10: Double, p50: Double, p90: Double) {
+        let vals: [Double] = features.map { name in
+            if let opt = featureMap[name], let v = opt, !v.isNaN { return Double(Float(v)) }
+            return Double.nan
+        }
+        return evaluate(values: vals)
+    }
+
+    /// Evaluate a feature dictionary where `Double.nan` or absent keys represent missing values.
+    func evaluate(features featureMap: [String: Double]) -> (p10: Double, p50: Double, p90: Double) {
+        let vals: [Double] = features.map { name in
+            if let v = featureMap[name], !v.isNaN { return Double(Float(v)) }
+            return Double.nan
+        }
+        return evaluate(values: vals)
+    }
+
+    /// Evaluate a pre-ordered feature vector aligned with `self.features`.
+    func evaluate(values vals: [Double]) -> (p10: Double, p50: Double, p90: Double) {
+        guard baseScore.count >= 3 else { return (0, 0, 0) }
+        var s0 = baseScore[0], s1 = baseScore[1], s2 = baseScore[2]
+        for tr in trees {
+            var node = 0
+            while node >= 0 && node < tr.f.count && tr.f[node] >= 0 {
+                let fi = tr.f[node]
+                let v = fi < vals.count ? Double(Float(vals[fi])) : Double.nan
+                if v.isNaN {
+                    node = tr.d[node] != 0 ? tr.l[node] : tr.r[node]
+                } else if v < tr.t[node] {
+                    node = tr.l[node]
+                } else {
+                    node = tr.r[node]
+                }
+            }
+            let li = tr.l[node] * 3
+            s0 += Double(tr.w[li]) * leafScale
+            s1 += Double(tr.w[li + 1]) * leafScale
+            s2 += Double(tr.w[li + 2]) * leafScale
+        }
+        var p10 = s0 <= s1 ? s0 : s1
+        let p50 = s1
+        var p90 = s2 >= s1 ? s2 : s1
+        var adj = cqrGlobal.count >= 2 ? cqrGlobal : [0.0, 0.0]
+        if let kIdx = features.firstIndex(of: "k"), kIdx < vals.count, !vals[kIdx].isNaN {
+            if let hit = cqrByK[String(Int(vals[kIdx]))], hit.count >= 2 { adj = hit }
+        }
+        p10 = min(p10 - adj[0], p50)
+        p90 = max(p90 + adj[1], p50)
+        return (p10, p50, p90)
+    }
+}

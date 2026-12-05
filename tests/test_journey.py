@@ -152,3 +152,33 @@ def test_standardized_ridge_multi_route_dep0_sync_and_leave_by_departure_hour(st
     best = plan["best"]
     assert best["depart_ts"] == best["legs"][0]["board_ts"] == now + 260.0
     assert best["wait_sec"] == best["legs"][0]["wait_sec"] == 260.0
+
+
+def test_transfer_risk_exact_bimodal_mixture_and_arrive_by():
+    import pytest
+    from mta_delay_insights.realtime.journey import TransferRisk
+
+    # Exact match to TransferRiskTests.swift scenario
+    leg1 = (940.0, 1000.0, 1120.0)
+    c1 = {"id": "t2a", "route": "A", "board_ts": 1120.0, "arrive_p10": 1960.0, "arrive_p50": 2000.0, "arrive_p90": 2060.0}
+    c2 = {"id": "t2b", "route": "A", "board_ts": 1720.0, "arrive_p10": 2560.0, "arrive_p50": 2600.0, "arrive_p90": 2660.0}
+    res = TransferRisk.evaluate(leg1, walk_sec=120.0, connections=[c2, c1], arrive_by_ts=2300.0)
+    assert res is not None
+    assert res["catch_first_prob"] == pytest.approx(0.5, abs=1e-6)
+    assert res["catch_probs"][1] == pytest.approx(0.5, abs=1e-4)
+    assert res["miss_all_prob"] < 1e-4
+    assert 2290.0 < res["expected_arrive_ts"] < 2325.0
+    assert res["p10_arrive_ts"] < 2000.0 < res["p50_arrive_ts"] < 2600.0 < res["p90_arrive_ts"]
+    assert res["arrive_by_prob"] == pytest.approx(0.5, abs=1e-3)
+    assert TransferRisk.arrive_by_prob(res["components"], 2800.0) > 0.999
+    assert TransferRisk.arrive_by_prob(res["components"], 1800.0) < 0.001
+
+    # Personal walk time & standing catch grace shift catch probabilities monotonically
+    tight = [{"id": "t2a", "route": "C", "board_ts": 1060.0, "arrive_p10": 1850.0, "arrive_p50": 1900.0, "arrive_p90": 1960.0}]
+    fast = TransferRisk.evaluate((970.0, 1000.0, 1040.0), walk_sec=30.0, connections=tight, fallback_headway_sec=600.0)
+    slow = TransferRisk.evaluate((970.0, 1000.0, 1040.0), walk_sec=90.0, connections=tight, fallback_headway_sec=600.0)
+    grace = TransferRisk.evaluate((970.0, 1000.0, 1040.0), walk_sec=90.0, standing_catch_sec=20.0, connections=tight, fallback_headway_sec=600.0)
+    assert fast["catch_first_prob"] > slow["catch_first_prob"]
+    assert grace["catch_first_prob"] > slow["catch_first_prob"]
+    assert fast["expected_arrive_ts"] < slow["expected_arrive_ts"]
+    assert TransferRisk.evaluate(leg1, walk_sec=60.0, connections=[]) is None
