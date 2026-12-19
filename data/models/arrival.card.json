@@ -1,0 +1,850 @@
+{
+ "status": "ok",
+ "trained_at": 1797680439.300086,
+ "n_train": 1200000,
+ "n_test": 300000,
+ "train_span": [
+  1793506976.0,
+  1797523645.0
+ ],
+ "test_span": [
+  1797523645.0,
+  1797679828.0
+ ],
+ "fit_seconds": 277.6,
+ "features": [
+  "route_code",
+  "direction_code",
+  "cause_code",
+  "k",
+  "sched_run_sec",
+  "lateness_u",
+  "mom1",
+  "mom3",
+  "gap_ahead_sec",
+  "leader_lateness",
+  "leader_same_route",
+  "leader_mom1",
+  "sched_headway_sec",
+  "seg_recent_excess",
+  "seg_last_excess",
+  "seg_staleness",
+  "dest_recent_lateness",
+  "feed_excess",
+  "track_changed",
+  "pos_u",
+  "stops_to_end",
+  "d_is_last",
+  "hour_sin",
+  "hour_cos",
+  "hour",
+  "dow",
+  "daytype",
+  "band",
+  "weekend",
+  "peak",
+  "holiday",
+  "prof_seg_excess",
+  "prof_route_lateness",
+  "route_recent_lateness",
+  "net_recent_lateness",
+  "route_arrivals_30",
+  "clim_rate",
+  "precip_mm",
+  "temp_c",
+  "precip_hr_mm",
+  "precip_3h_mm",
+  "snow_cm",
+  "wind_kmh",
+  "wcode_group",
+  "nws_any",
+  "nws_severe",
+  "alert_active",
+  "planned_active",
+  "alert_n",
+  "alert_age_min",
+  "net_alert_n",
+  "street_event_w",
+  "news_w"
+ ],
+ "dropped_features": [
+  "heat",
+  "venue_event_w"
+ ],
+ "evaluation": {
+  "n": 300000,
+  "mae_model": 68.47072197339719,
+  "bias_model": -15.883977016076235,
+  "mae_schedule": 82.24502982981046,
+  "mae_persistence": 86.58205561821593,
+  "coverage_p10_p90": 0.8,
+  "range_width_median_sec": 158.68368889232028,
+  "mae_carry": 83.21311435293701,
+  "n_with_feed": 6860,
+  "mae_feed": 100.57156068267349,
+  "mae_model_on_feed_rows": 69.68750724939227,
+  "improvement_vs_feed": 0.30708535518035307,
+  "by_k": [
+   {
+    "k": 1,
+    "n": 50104,
+    "mae_model": 23.349675105881907,
+    "mae_schedule": 34.17778870099824,
+    "mae_persistence": 32.700579087602506,
+    "mae_carry": 35.1536915597304,
+    "coverage": 0.8216709244770877,
+    "mae_feed": 60.01734771480853,
+    "mae_model_on_feed_rows": 26.856123740419047
+   },
+   {
+    "k": 2,
+    "n": 48110,
+    "mae_model": 35.60604989214111,
+    "mae_schedule": 47.33248297689958,
+    "mae_persistence": 47.013852293286696,
+    "mae_carry": 48.3683036141252,
+    "coverage": 0.8182914155061318,
+    "mae_feed": 72.88026560504117,
+    "mae_model_on_feed_rows": 41.61463327985485
+   },
+   {
+    "k": 3,
+    "n": 46655,
+    "mae_model": 46.548503143782845,
+    "mae_schedule": 58.9302543224367,
+    "mae_persistence": 60.64660306929929,
+    "mae_carry": 60.45696185518008,
+    "coverage": 0.8158182402743543,
+    "mae_feed": 92.89824365204048,
+    "mae_model_on_feed_rows": 62.02635805479959
+   },
+   {
+    "k": 5,
+    "n": 43232,
+    "mae_model": 65.42146169892749,
+    "mae_schedule": 79.30280209659185,
+    "mae_persistence": 83.6198931000566,
+    "mae_carry": 80.96792058632606,
+    "coverage": 0.8031319393042191,
+    "mae_feed": 117.56863826168815,
+    "mae_model_on_feed_rows": 84.94664521482096
+   },
+   {
+    "k": 8,
+    "n": 38048,
+    "mae_model": 88.47824379724999,
+    "mae_schedule": 103.50609526418532,
+    "mae_persistence": 110.94231056904916,
+    "mae_carry": 104.84309797771206,
+    "coverage": 0.7952849032800673,
+    "mae_feed": 138.40657964916602,
+    "mae_model_on_feed_rows": 108.66397234026802
+   },
+   {
+    "k": 12,
+    "n": 31088,
+    "mae_model": 109.85241357412721,
+    "mae_schedule": 126.28332793780105,
+    "mae_persistence": 136.1064587458853,
+    "mae_carry": 126.87471725619928,
+    "coverage": 0.7788535769428718,
+    "mae_feed": 156.6480887054618,
+    "mae_model_on_feed_rows": 132.36963089415107
+   },
+   {
+    "k": 16,
+    "n": 24637,
+    "mae_model": 131.88968597119597,
+    "mae_schedule": 148.6871606599986,
+    "mae_persistence": 160.26416168292113,
+    "mae_carry": 148.82168929528046,
+    "coverage": 0.7564638551771725
+   },
+   {
+    "k": 20,
+    "n": 18126,
+    "mae_model": 144.95189878623665,
+    "mae_schedule": 164.33785299978337,
+    "mae_persistence": 178.14129862762454,
+    "mae_carry": 163.00886008334982,
+    "coverage": 0.7487035198058039
+   }
+  ],
+  "by_route": [
+   {
+    "route": "F",
+    "n": 26276,
+    "mae_model": 96.46057799918562,
+    "mae_schedule": 113.6251143449281,
+    "mae_persistence": 119.22029305616215,
+    "mae_carry": 115.97688574608712,
+    "coverage": 0.7965063175521389,
+    "mae_feed": 166.72411055969053,
+    "mae_model_on_feed_rows": 111.32286465607575
+   },
+   {
+    "route": "2",
+    "n": 26189,
+    "mae_model": 60.42681365828527,
+    "mae_schedule": 67.42730118088663,
+    "mae_persistence": 72.51753401231304,
+    "mae_carry": 70.52270589813287,
+    "coverage": 0.7937683760357402,
+    "mae_feed": 67.43083003952569,
+    "mae_model_on_feed_rows": 57.52396247694458
+   },
+   {
+    "route": "1",
+    "n": 23856,
+    "mae_model": 41.65282295220261,
+    "mae_schedule": 51.4083943536304,
+    "mae_persistence": 52.96033372085899,
+    "mae_carry": 51.33281925640004,
+    "coverage": 0.800930583501006,
+    "mae_feed": 33.704109589041096,
+    "mae_model_on_feed_rows": 33.9192333197254
+   },
+   {
+    "route": "6",
+    "n": 20004,
+    "mae_model": 43.349046843017184,
+    "mae_schedule": 57.04177270186374,
+    "mae_persistence": 63.38647666990077,
+    "mae_carry": 56.35122019889853,
+    "coverage": 0.8125374925014996,
+    "mae_feed": 36.441964285714285,
+    "mae_model_on_feed_rows": 21.556388628080743
+   },
+   {
+    "route": "D",
+    "n": 16494,
+    "mae_model": 89.09896780774703,
+    "mae_schedule": 105.19708348225431,
+    "mae_persistence": 118.63995695057763,
+    "mae_carry": 103.30187895077292,
+    "coverage": 0.790287377228083,
+    "mae_feed": 99.75137602159235,
+    "mae_model_on_feed_rows": 74.5013367295932
+   },
+   {
+    "route": "A",
+    "n": 15277,
+    "mae_model": 84.62549801181147,
+    "mae_schedule": 97.73836486221117,
+    "mae_persistence": 109.77580676834457,
+    "mae_carry": 99.92308770569115,
+    "coverage": 0.8130523008444066,
+    "mae_feed": 112.77412280701755,
+    "mae_model_on_feed_rows": 88.61780910101979
+   },
+   {
+    "route": "L",
+    "n": 14547,
+    "mae_model": 31.890915046610345,
+    "mae_schedule": 39.44526066406081,
+    "mae_persistence": 39.95617019172189,
+    "mae_carry": 41.61573987631167,
+    "coverage": 0.8104076441878051,
+    "mae_feed": 30.308549909552266,
+    "mae_model_on_feed_rows": 27.580120629522515
+   },
+   {
+    "route": "R",
+    "n": 14355,
+    "mae_model": 75.12892807595591,
+    "mae_schedule": 82.5957180831375,
+    "mae_persistence": 91.75747583872706,
+    "mae_carry": 84.36602390290811,
+    "coverage": 0.802438174851968,
+    "mae_feed": 104.25360230547551,
+    "mae_model_on_feed_rows": 44.495234903796074
+   },
+   {
+    "route": "5",
+    "n": 13602,
+    "mae_model": 73.22326176608179,
+    "mae_schedule": 84.5188207616527,
+    "mae_persistence": 84.3840675920866,
+    "mae_carry": 90.95236218249539,
+    "coverage": 0.7835612409939715,
+    "mae_feed": 45.21761658031088,
+    "mae_model_on_feed_rows": 40.52769583083968
+   },
+   {
+    "route": "3",
+    "n": 13588,
+    "mae_model": 51.63415337872654,
+    "mae_schedule": 64.12069824044059,
+    "mae_persistence": 65.40983940111902,
+    "mae_carry": 65.49984171745878,
+    "coverage": 0.8352958492787754,
+    "mae_feed": 49.02197802197802,
+    "mae_model_on_feed_rows": 39.99052638259663
+   },
+   {
+    "route": "4",
+    "n": 13093,
+    "mae_model": 54.76831842311058,
+    "mae_schedule": 63.80101436872329,
+    "mae_persistence": 70.19142869811166,
+    "mae_carry": 65.31902370792896,
+    "coverage": 0.8125716031467196,
+    "mae_feed": 48.8235294117647,
+    "mae_model_on_feed_rows": 41.766580002602424
+   },
+   {
+    "route": "M",
+    "n": 12988,
+    "mae_model": 75.02934638505619,
+    "mae_schedule": 102.26780413077874,
+    "mae_persistence": 104.33457928418673,
+    "mae_carry": 102.6230849116012,
+    "coverage": 0.7993532491530644,
+    "mae_feed": 110.82105263157895,
+    "mae_model_on_feed_rows": 62.98751843574282
+   },
+   {
+    "route": "C",
+    "n": 12918,
+    "mae_model": 61.08526087789743,
+    "mae_schedule": 71.08880495696563,
+    "mae_persistence": 75.7363252129392,
+    "mae_carry": 73.22276852499719,
+    "coverage": 0.7734169376064406,
+    "mae_feed": 77.05756207674943,
+    "mae_model_on_feed_rows": 46.0694455325363
+   },
+   {
+    "route": "7",
+    "n": 11717,
+    "mae_model": 64.15696245800746,
+    "mae_schedule": 91.80965032294269,
+    "mae_persistence": 78.18097288819968,
+    "mae_carry": 86.81885776253499,
+    "coverage": 0.7857813433472732
+   },
+   {
+    "route": "Q",
+    "n": 10735,
+    "mae_model": 78.72499319116,
+    "mae_schedule": 96.42387308983344,
+    "mae_persistence": 97.1464222074721,
+    "mae_carry": 93.27510631120923,
+    "coverage": 0.8136935258500233,
+    "mae_feed": 142.35294117647058,
+    "mae_model_on_feed_rows": 89.49768802118685
+   },
+   {
+    "route": "N",
+    "n": 9889,
+    "mae_model": 110.76808675671974,
+    "mae_schedule": 119.6818225512262,
+    "mae_persistence": 129.83152097429652,
+    "mae_carry": 116.68724553515862,
+    "coverage": 0.7994741632116493,
+    "mae_feed": 160.68200766289985,
+    "mae_model_on_feed_rows": 93.15777777813685
+   },
+   {
+    "route": "J",
+    "n": 9667,
+    "mae_model": 75.00071599313465,
+    "mae_schedule": 110.35005689458984,
+    "mae_persistence": 101.56887693527808,
+    "mae_carry": 106.60564420661103,
+    "coverage": 0.7715940829626564
+   },
+   {
+    "route": "E",
+    "n": 9207,
+    "mae_model": 88.301101726083,
+    "mae_schedule": 108.5490927635115,
+    "mae_persistence": 114.59246555957246,
+    "mae_carry": 108.98989546717823,
+    "coverage": 0.8120994895188444,
+    "mae_feed": 135.510582010582,
+    "mae_model_on_feed_rows": 87.37776708949545
+   },
+   {
+    "route": "B",
+    "n": 8116,
+    "mae_model": 93.07031833903248,
+    "mae_schedule": 101.78610152784623,
+    "mae_persistence": 111.53651342990071,
+    "mae_carry": 104.08119745723437,
+    "coverage": 0.8037210448496797,
+    "mae_feed": 101.55639097744361,
+    "mae_model_on_feed_rows": 75.01896879971336
+   },
+   {
+    "route": "G",
+    "n": 7130,
+    "mae_model": 52.060479139698636,
+    "mae_schedule": 63.87910238429173,
+    "mae_persistence": 68.40175437161498,
+    "mae_carry": 63.310622315937756,
+    "coverage": 0.8107994389901824,
+    "mae_feed": 122.92,
+    "mae_model_on_feed_rows": 91.46139959261708
+   },
+   {
+    "route": "6X",
+    "n": 3158,
+    "mae_model": 71.85090481858249,
+    "mae_schedule": 77.69031032298923,
+    "mae_persistence": 98.0814330953824,
+    "mae_carry": 80.47508880643404,
+    "coverage": 0.7498416719442685,
+    "mae_feed": 41.07608695652174,
+    "mae_model_on_feed_rows": 33.16365264317691
+   },
+   {
+    "route": "W",
+    "n": 2730,
+    "mae_model": 77.99526503766553,
+    "mae_schedule": 84.5040293040293,
+    "mae_persistence": 95.22185592185592,
+    "mae_carry": 85.15084075185416,
+    "coverage": 0.8128205128205128,
+    "mae_feed": 108.4090909090909,
+    "mae_model_on_feed_rows": 47.38399024623763
+   },
+   {
+    "route": "SI",
+    "n": 2109,
+    "mae_model": 73.14466718075576,
+    "mae_schedule": 87.79089615931721,
+    "mae_persistence": 89.02133712660029,
+    "mae_carry": 125.21328767722346,
+    "coverage": 0.7942152678994784
+   },
+   {
+    "route": "7X",
+    "n": 1382,
+    "mae_model": 47.45090338159803,
+    "mae_schedule": 60.43994211287988,
+    "mae_persistence": 67.86050883716163,
+    "mae_carry": 54.63675332333543,
+    "coverage": 0.7995658465991317
+   },
+   {
+    "route": "H",
+    "n": 305,
+    "mae_model": 38.67395695936734,
+    "mae_schedule": 50.68524590163934,
+    "mae_persistence": 50.003278688524595,
+    "mae_carry": 47.82237875349803,
+    "coverage": 0.8065573770491803
+   },
+   {
+    "route": "FS",
+    "n": 289,
+    "mae_model": 46.289472182361514,
+    "mae_schedule": 62.726643598615915,
+    "mae_persistence": 41.15109573241062,
+    "mae_carry": 87.56844720609573,
+    "coverage": 0.7231833910034602
+   },
+   {
+    "route": "Z",
+    "n": 136,
+    "mae_model": 134.5586143572138,
+    "mae_schedule": 191.69117647058823,
+    "mae_persistence": 156.11519607843138,
+    "mae_carry": 178.46018029379647,
+    "coverage": 0.5735294117647058
+   },
+   {
+    "route": "GS",
+    "n": 126,
+    "mae_model": 14.16138392063384,
+    "mae_schedule": 27.373015873015873,
+    "mae_persistence": 14.888888888888891,
+    "mae_carry": 14.530932803228819,
+    "coverage": 0.8095238095238095
+   },
+   {
+    "route": "FX",
+    "n": 117,
+    "mae_model": 158.00920485479946,
+    "mae_schedule": 120.43589743589743,
+    "mae_persistence": 135.88888888888889,
+    "mae_carry": 127.9412328192406,
+    "coverage": 0.41025641025641024
+   }
+  ],
+  "by_band": [
+   {
+    "band": "night",
+    "n": 12403,
+    "mae_model": 81.08233934274526,
+    "mae_schedule": 102.39439607410482,
+    "mae_persistence": 104.59430621648687,
+    "mae_carry": 102.99058700578676,
+    "coverage": 0.7879545271305329,
+    "mae_feed": 142.54869784936002,
+    "mae_model_on_feed_rows": 105.18770110390979
+   },
+   {
+    "band": "am_peak",
+    "n": 39531,
+    "mae_model": 71.48159614135442,
+    "mae_schedule": 81.43352940115058,
+    "mae_persistence": 86.61400475343835,
+    "mae_carry": 85.12381982620028,
+    "coverage": 0.8019781943285017,
+    "mae_feed": 112.01449275362319,
+    "mae_model_on_feed_rows": 68.96446352641229
+   },
+   {
+    "band": "midday",
+    "n": 94195,
+    "mae_model": 63.52308171632112,
+    "mae_schedule": 77.52139336120375,
+    "mae_persistence": 79.57057935729166,
+    "mae_carry": 79.33406019388232,
+    "coverage": 0.8151812728913425,
+    "mae_feed": 106.06616073352856,
+    "mae_model_on_feed_rows": 73.89560972170942
+   },
+   {
+    "band": "pm_peak",
+    "n": 84174,
+    "mae_model": 70.41462035829589,
+    "mae_schedule": 82.6354130510311,
+    "mae_persistence": 90.86560751399495,
+    "mae_carry": 83.01151940635648,
+    "coverage": 0.786133485399292,
+    "mae_feed": 100.44807114621699,
+    "mae_model_on_feed_rows": 72.39968298977081
+   },
+   {
+    "band": "evening",
+    "n": 58039,
+    "mae_model": 66.4188970279128,
+    "mae_schedule": 81.94546342849091,
+    "mae_persistence": 83.51800690164224,
+    "mae_carry": 80.09833874125992,
+    "coverage": 0.7983597236341081,
+    "mae_feed": 86.37316011933997,
+    "mae_model_on_feed_rows": 53.13966830762456
+   },
+   {
+    "band": "weekend_night",
+    "n": 11658,
+    "mae_model": 80.99931885195603,
+    "mae_schedule": 100.39876015927865,
+    "mae_persistence": 108.28798349168021,
+    "mae_carry": 103.99737665306466,
+    "coverage": 0.7917310001715561,
+    "mae_feed": 78.40172075452031,
+    "mae_model_on_feed_rows": 52.19144366637024
+   }
+  ],
+  "by_daytype": [
+   {
+    "daytype": "weekday",
+    "n": 288342,
+    "mae_model": 67.96417633519586,
+    "mae_schedule": 81.51105355101326,
+    "mae_persistence": 85.70445989109727,
+    "mae_carry": 82.37278262916841,
+    "coverage": 0.8003343252110341,
+    "mae_feed": 102.52306919339911,
+    "mae_model_on_feed_rows": 71.22760483679548
+   },
+   {
+    "daytype": "saturday",
+    "n": 11658,
+    "mae_model": 80.99931885195603,
+    "mae_schedule": 100.39876015927865,
+    "mae_persistence": 108.28798349168021,
+    "mae_carry": 103.99737665306466,
+    "coverage": 0.7917310001715561,
+    "mae_feed": 78.40172075452031,
+    "mae_model_on_feed_rows": 52.19144366637024
+   }
+  ],
+  "by_weather": [
+   {
+    "weather": "dry",
+    "n": 300000,
+    "mae_model": 68.47072197339719,
+    "mae_schedule": 82.24502982981046,
+    "mae_persistence": 86.58205561821593,
+    "mae_carry": 83.21311435293701,
+    "coverage": 0.8,
+    "mae_feed": 100.57156068267349,
+    "mae_model_on_feed_rows": 69.68750724939227
+   }
+  ],
+  "by_alert": [
+   {
+    "alert": "none",
+    "n": 257397,
+    "mae_model": 64.45517039242561,
+    "mae_schedule": 78.14523307104855,
+    "mae_persistence": 81.24611209415194,
+    "mae_carry": 79.33607819967465,
+    "coverage": 0.801986814143133,
+    "mae_feed": 94.27660988098076,
+    "mae_model_on_feed_rows": 63.70750983703128
+   },
+   {
+    "alert": "active",
+    "n": 42262,
+    "mae_model": 93.219524827154,
+    "mae_schedule": 107.57465522370852,
+    "mae_persistence": 119.42717043965882,
+    "mae_carry": 107.18675372742273,
+    "coverage": 0.7883678008612939,
+    "mae_feed": 121.4969276244736,
+    "mae_model_on_feed_rows": 89.39631822013796
+   }
+  ],
+  "by_source": [
+   {
+    "source": "flush",
+    "n": 1463,
+    "mae_model": 49.18552732688801,
+    "mae_schedule": 44.43882433356118,
+    "mae_persistence": 69.73457005660066,
+    "mae_carry": 53.43187984885659,
+    "coverage": 0.7990430622009569
+   },
+   {
+    "source": "rt_dropoff",
+    "n": 14181,
+    "mae_model": 88.66299405086666,
+    "mae_schedule": 99.63160191743349,
+    "mae_persistence": 107.71569503209707,
+    "mae_carry": 98.87289497990083,
+    "coverage": 0.7790000705168888,
+    "mae_feed": 98.71360723608232,
+    "mae_model_on_feed_rows": 65.86603763433743
+   },
+   {
+    "source": "subwaydata",
+    "n": 284356,
+    "mae_model": 67.5629430956427,
+    "mae_schedule": 81.57246269518495,
+    "mae_persistence": 85.6147882872941,
+    "mae_carry": 82.58537517039294,
+    "coverage": 0.801052202169112,
+    "mae_feed": 103.30023077707062,
+    "mae_model_on_feed_rows": 75.8897844883583
+   }
+  ],
+  "calibration_by_width": [
+   {
+    "bucket": 0,
+    "n": 75000,
+    "width_median": 50.265759831026415,
+    "mae": 15.97487732667724
+   },
+   {
+    "bucket": 1,
+    "n": 75000,
+    "width_median": 115.81203599188578,
+    "mae": 38.43302179259765
+   },
+   {
+    "bucket": 2,
+    "n": 75000,
+    "width_median": 213.4425312339777,
+    "mae": 75.26135494268517
+   },
+   {
+    "bucket": 3,
+    "n": 75000,
+    "width_median": 392.30384429507353,
+    "mae": 144.21363383162864
+   }
+  ],
+  "range_scale": 1.1832888729665407
+ },
+ "importance": [
+  {
+   "feature": "sched_run_sec",
+   "mae_increase": 115.78866096760537
+  },
+  {
+   "feature": "k",
+   "mae_increase": 105.82313532357911
+  },
+  {
+   "feature": "route_code",
+   "mae_increase": 9.952677281114632
+  },
+  {
+   "feature": "lateness_u",
+   "mae_increase": 4.28115558657916
+  },
+  {
+   "feature": "seg_recent_excess",
+   "mae_increase": 3.4058128588119416
+  },
+  {
+   "feature": "seg_last_excess",
+   "mae_increase": 3.3070493880283607
+  },
+  {
+   "feature": "pos_u",
+   "mae_increase": 1.5833560455830735
+  },
+  {
+   "feature": "prof_seg_excess",
+   "mae_increase": 1.4382316242437412
+  },
+  {
+   "feature": "mom1",
+   "mae_increase": 1.390816911632129
+  },
+  {
+   "feature": "stops_to_end",
+   "mae_increase": 1.0964559723684033
+  },
+  {
+   "feature": "mom3",
+   "mae_increase": 0.7916575845342635
+  },
+  {
+   "feature": "d_is_last",
+   "mae_increase": 0.5063251696406326
+  },
+  {
+   "feature": "direction_code",
+   "mae_increase": 0.3127492660085949
+  },
+  {
+   "feature": "seg_staleness",
+   "mae_increase": 0.23700077845306566
+  },
+  {
+   "feature": "hour_sin",
+   "mae_increase": 0.20869474667854604
+  },
+  {
+   "feature": "street_event_w",
+   "mae_increase": 0.20807329575768563
+  },
+  {
+   "feature": "prof_route_lateness",
+   "mae_increase": 0.19669846045162842
+  },
+  {
+   "feature": "sched_headway_sec",
+   "mae_increase": 0.19394249181415546
+  },
+  {
+   "feature": "leader_mom1",
+   "mae_increase": 0.18842799903744378
+  },
+  {
+   "feature": "feed_excess",
+   "mae_increase": 0.18691359340724034
+  },
+  {
+   "feature": "net_recent_lateness",
+   "mae_increase": 0.1631243831509579
+  },
+  {
+   "feature": "hour_cos",
+   "mae_increase": 0.15671093788193957
+  },
+  {
+   "feature": "hour",
+   "mae_increase": 0.15622903759035012
+  },
+  {
+   "feature": "route_recent_lateness",
+   "mae_increase": 0.14752754367144405
+  },
+  {
+   "feature": "leader_lateness",
+   "mae_increase": 0.12882640158765923
+  }
+ ],
+ "group_importance": [
+  {
+   "group": "state",
+   "n_features": 21,
+   "mae_increase": 27.603052798940894
+  },
+  {
+   "group": "patterns",
+   "n_features": 6,
+   "mae_increase": 1.828343258779725
+  },
+  {
+   "group": "time",
+   "n_features": 9,
+   "mae_increase": 0.8674661044077823
+  },
+  {
+   "group": "events",
+   "n_features": 8,
+   "mae_increase": 0.23193028872063337
+  },
+  {
+   "group": "weather",
+   "n_features": 9,
+   "mae_increase": 0.007545045457533206
+  }
+ ],
+ "quantiles": [
+  0.1,
+  0.5,
+  0.9
+ ],
+ "iterations": {
+  "0.1": 800,
+  "0.5": 800,
+  "0.9": 800
+ },
+ "hyperparameters": {
+  "max_iter": 800,
+  "learning_rate": 0.1,
+  "max_leaf_nodes": 127,
+  "min_samples_leaf": 100,
+  "residual": false
+ },
+ "profiles": {
+  "ready": true,
+  "n_rows": 1200000,
+  "n_segments": 323338
+ },
+ "routes_seen": [
+  "1",
+  "2",
+  "3",
+  "4",
+  "5",
+  "6",
+  "6X",
+  "7",
+  "7X",
+  "A",
+  "B",
+  "C",
+  "D",
+  "E",
+  "F",
+  "FS",
+  "FX",
+  "G",
+  "GS",
+  "H",
+  "J",
+  "L",
+  "M",
+  "N",
+  "Q",
+  "R",
+  "SI",
+  "W",
+  "Z"
+ ],
+ "n_rows": 1500000,
+ "n_arrivals": 697926
+}
