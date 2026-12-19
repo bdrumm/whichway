@@ -1,135 +1,5 @@
 [
 {
-"ts": 1793178648.5198798,
-"iso": "2026-10-28T05:10:48.457858-04:00",
-"kind": "backfill",
-"fetched": [],
-"failed": {
-"2026-10-27": "404 Client Error: Not Found for url: https://subwaydata.nyc/data/subwaydatanyc_2026-10-27_csv.tar.xz"
-}
-},
-{
-"ts": 1793178665.797782,
-"iso": "2026-10-28T05:11:05.797785-04:00",
-"kind": "context",
-"ok": [
-"trains_delayed:6190",
-"delay_incidents:8120",
-"major_incidents:1248",
-"customer_journey:1248",
-"stations:496",
-"ridership_hourly:5520",
-"weather_hourly:1954",
-"weather_daily",
-"alerts_archive:45995(+168)",
-"nws_alerts:58",
-"elevator_outages:147",
-"nyc_events:5000",
-"news:1",
-"events:12995"
-],
-"failed": {},
-"complex_ids": {
-"grand-central-n": "610",
-"times-sq-s": "611",
-"jay-st-n": "636",
-"4av-9st-fg-n": "608",
-"4av-9st-fg-s": "608",
-"4av-9st-r-n": "608",
-"4av-9st-r-s": "608",
-"14st-8av-ace-n": "618",
-"14st-8av-ace-s": "618",
-"8av-l-n": "618",
-"8av-l-s": "618"
-},
-"skipped": [
-"ticketmaster"
-]
-},
-{
-"ts": 1793206086.7079754,
-"iso": "2026-10-28T12:48:06.707979-04:00",
-"kind": "collect",
-"feeds": [
-"1234567S",
-"ace",
-"bdfm",
-"g",
-"jz",
-"l",
-"nqrw",
-"si"
-],
-"polls": 101,
-"errors": 0,
-"arrivals": 1928,
-"flushed": 702,
-"alerts": 875,
-"forecast_eval": 541,
-"duration_sec": 3004,
-"written": {
-"2026-10-28": 2518
-},
-"per_feed": [
-{
-"feed": "1234567S",
-"polls": 101,
-"first_ts": 1793203082.9143205,
-"last_ts": 1793206083.7256682,
-"arrivals": 3788
-},
-{
-"feed": "ace",
-"polls": 101,
-"first_ts": 1793203082.9143205,
-"last_ts": 1793206083.7256682,
-"arrivals": 1295
-},
-{
-"feed": "bdfm",
-"polls": 101,
-"first_ts": 1793203082.9143205,
-"last_ts": 1793206083.7256682,
-"arrivals": 1879
-},
-{
-"feed": "g",
-"polls": 101,
-"first_ts": 1793203082.9143205,
-"last_ts": 1793206083.7256682,
-"arrivals": 318
-},
-{
-"feed": "jz",
-"polls": 101,
-"first_ts": 1793203082.9143205,
-"last_ts": 1793206083.7256682,
-"arrivals": 279
-},
-{
-"feed": "l",
-"polls": 101,
-"first_ts": 1793203082.9143205,
-"last_ts": 1793206083.7256682,
-"arrivals": 496
-},
-{
-"feed": "nqrw",
-"polls": 101,
-"first_ts": 1793203082.9143205,
-"last_ts": 1793206083.7256682,
-"arrivals": 1477
-},
-{
-"feed": "si",
-"polls": 101,
-"first_ts": 1793203082.9143205,
-"last_ts": 1793206083.7256682,
-"arrivals": 67
-}
-]
-},
-{
 "ts": 1793206092.749374,
 "iso": "2026-10-28T12:48:07.356148-04:00",
 "kind": "backfill",
@@ -21647,6 +21517,121 @@
 "14st-8av-ace-s": "618",
 "8av-l-n": "618",
 "8av-l-s": "618"
+},
+"skipped": [
+"ticketmaster"
+]
+},
+{
+"ts": 1797724066.4945111,
+"iso": "2026-12-19T18:47:46.494512-05:00",
+"kind": "collect",
+"feeds": [
+"1234567S",
+"ace",
+"bdfm",
+"g",
+"jz",
+"l",
+"nqrw",
+"si"
+],
+"polls": 101,
+"errors": 0,
+"arrivals": 1136,
+"flushed": 278,
+"alerts": 1239,
+"forecast_eval": 415,
+"duration_sec": 3002,
+"written": {
+"2026-12-19": 4854
+},
+"per_feed": [
+{
+"feed": "1234567S",
+"polls": 101,
+"first_ts": 1797721063.9961064,
+"last_ts": 1797724064.0055654,
+"arrivals": 2873
+},
+{
+"feed": "ace",
+"polls": 101,
+"first_ts": 1797721063.9961064,
+"last_ts": 1797724064.0055654,
+"arrivals": 829
+},
+{
+"feed": "bdfm",
+"polls": 101,
+"first_ts": 1797721063.9961064,
+"last_ts": 1797724064.0055654,
+"arrivals": 909
+},
+{
+"feed": "g",
+"polls": 101,
+"first_ts": 1797721063.9961064,
+"last_ts": 1797724064.0055654,
+"arrivals": 308
+},
+{
+"feed": "jz",
+"polls": 101,
+"first_ts": 1797721063.9961064,
+"last_ts": 1797724064.0055654,
+"arrivals": 273
+},
+{
+"feed": "l",
+"polls": 101,
+"first_ts": 1797721063.9961064,
+"last_ts": 1797724064.0055654,
+"arrivals": 226
+},
+{
+"feed": "nqrw",
+"polls": 101,
+"first_ts": 1797721063.9961064,
+"last_ts": 1797724064.0055654,
+"arrivals": 930
+},
+{
+"feed": "si",
+"polls": 101,
+"first_ts": 1797721063.9961064,
+"last_ts": 1797724064.0055654,
+"arrivals": 71
+}
+]
+},
+{
+"ts": 1797724066.9337454,
+"iso": "2026-12-19T18:47:46.930139-05:00",
+"kind": "backfill",
+"fetched": [],
+"failed": {}
+},
+{
+"ts": 1797724069.4520838,
+"iso": "2026-12-19T18:47:49.452085-05:00",
+"kind": "context",
+"ok": [
+"weather_hourly:3216",
+"weather_daily",
+"nws_alerts:104",
+"elevator_outages:140",
+"news:8",
+"events:23558"
+],
+"failed": {
+"trains_delayed": "503 for https://data.ny.gov/resource/9zbp-wz3y.json?%24limit=50000&%24offset=0&%24where=month+%3E%3D+%272024-10-01%27: <!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.0 Strict//EN\"\n        \"http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd\">\n<html xmlns=\"http://www.w3.org/1999/xhtml\" xml:lang=\"en\" lang=\"en\">\n<head>\n    <ti",
+"delay_incidents": "503 for https://data.ny.gov/resource/g937-7k7c.json?%24limit=50000&%24offset=0&%24where=month+%3E%3D+%272024-10-01%27: <!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.0 Strict//EN\"\n        \"http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd\">\n<html xmlns=\"http://www.w3.org/1999/xhtml\" xml:lang=\"en\" lang=\"en\">\n<head>\n    <ti",
+"major_incidents": "major_incidents_2015(ereg-mcvp): 503 for https://data.ny.gov/resource/ereg-mcvp.json?%24limit=50000&%24offset=0&%24where=month+%3E%3D+%272024-10-01%27: <!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML ; major_incidents_2015(ereg-mcvp): 503 for https://data.ny.gov/resource/ereg-mcvp.json?%24limit=50000&%24offset=0: <!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.0 Strict//EN\"\n        \"http://www.w3.; major_incidents_2020(j6d2-s8m2): 503 for https://data.ny.gov/resource/j6d2-s8m2.json?%24limit=50000&%24offset=0&%24where=month+%3E%3D+%272024-10-01%27: <!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML ; major_incidents",
+"customer_journey": "customer_journey_2015(r7qk-6tcy): 503 for https://data.ny.gov/resource/r7qk-6tcy.json?%24limit=50000&%24offset=0&%24where=month+%3E%3D+%272024-10-01%27: <!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML ; customer_journey_2015(r7qk-6tcy): 503 for https://data.ny.gov/resource/r7qk-6tcy.json?%24limit=50000&%24offset=0: <!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.0 Strict//EN\"\n        \"http://www.w3.; customer_journey_2020(4apg-4kt9): 503 for https://data.ny.gov/resource/4apg-4kt9.json?%24limit=50000&%24offset=0&%24where=month+%3E%3D+%272024-10-01%27: <!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML ; customer_jou",
+"stations": "503 for https://data.ny.gov/resource/39hk-dx4f.json?%24limit=50000&%24offset=0: <!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.0 Strict//EN\"\n        \"http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd\">\n<html xmlns=\"http://www.w3.org/1999/xhtml\" xml:lang=\"en\" lang=\"en\">\n<head>\n    <ti",
+"alerts_archive": "503 for https://data.ny.gov/resource/7kct-peq7.json?%24limit=50000&%24offset=0&%24where=agency%3D%27NYCT+Subway%27+AND+date%3E%3D%272026-11-29T00%3A00%3A00%27&%24order=date+ASC: <!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.0 Strict//EN\"\n        \"http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd\">\n<htm",
+"nyc_events": "503 Server Error: Service Temporarily Unavailable for url: https://data.cityofnewyork.us/resource/tvpp-9vvx.json?%24limit=5000&%24where=start_date_time+%3E%3D+%272026-11-19T00%3A00%3A00%27+AND+start_date_time+%3C%3D+%272027-01-02T23%3A59%3A59%27&%24order=start_date_time"
 },
 "skipped": [
 "ticketmaster"
