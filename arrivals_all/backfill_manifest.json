@@ -823,8 +823,12 @@
    }
   },
   "2026-12-23": {
-   "rows": 0,
-   "error": "404 Client Error: Not Found for url: https://subwaydata.nyc/data/subwaydatanyc_2026-12-23_csv.tar.xz"
+   "rows": 233775,
+   "written": {
+    "2026-12-22": 234518,
+    "2026-12-23": 236363,
+    "2026-12-24": 36302
+   }
   }
  }
 }
