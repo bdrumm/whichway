@@ -1,138 +1,5 @@
 [
 {
-"ts": 1793721095.5466223,
-"iso": "2026-11-03T10:51:28.712984-05:00",
-"kind": "backfill",
-"fetched": [
-{
-"day": "2026-11-02",
-"rows": 228697
-}
-],
-"failed": {}
-},
-{
-"ts": 1793721117.5393293,
-"iso": "2026-11-03T10:51:57.539331-05:00",
-"kind": "context",
-"ok": [
-"trains_delayed:6190",
-"delay_incidents:8120",
-"major_incidents:1248",
-"customer_journey:1248",
-"stations:496",
-"ridership_hourly:5760",
-"weather_hourly:2104",
-"weather_daily",
-"alerts_archive:45311(+168)",
-"nws_alerts:58",
-"elevator_outages:213",
-"nyc_events:5000",
-"news:3",
-"events:14666"
-],
-"failed": {},
-"complex_ids": {
-"grand-central-n": "610",
-"times-sq-s": "611",
-"jay-st-n": "636",
-"4av-9st-fg-n": "608",
-"4av-9st-fg-s": "608",
-"4av-9st-r-n": "608",
-"4av-9st-r-s": "608",
-"14st-8av-ace-n": "618",
-"14st-8av-ace-s": "618",
-"8av-l-n": "618",
-"8av-l-s": "618"
-},
-"skipped": [
-"ticketmaster"
-]
-},
-{
-"ts": 1793742524.0853474,
-"iso": "2026-11-03T16:48:44.085351-05:00",
-"kind": "collect",
-"feeds": [
-"1234567S",
-"ace",
-"bdfm",
-"g",
-"jz",
-"l",
-"nqrw",
-"si"
-],
-"polls": 100,
-"errors": 0,
-"arrivals": 2001,
-"flushed": 318,
-"alerts": 935,
-"forecast_eval": 564,
-"duration_sec": 3027,
-"written": {
-"2026-11-03": 4324
-},
-"per_feed": [
-{
-"feed": "1234567S",
-"polls": 100,
-"first_ts": 1793739497.466726,
-"last_ts": 1793742520.648431,
-"arrivals": 4604
-},
-{
-"feed": "ace",
-"polls": 100,
-"first_ts": 1793739497.466726,
-"last_ts": 1793742520.648431,
-"arrivals": 1382
-},
-{
-"feed": "bdfm",
-"polls": 100,
-"first_ts": 1793739497.466726,
-"last_ts": 1793742520.648431,
-"arrivals": 2133
-},
-{
-"feed": "g",
-"polls": 100,
-"first_ts": 1793739497.466726,
-"last_ts": 1793742520.648431,
-"arrivals": 337
-},
-{
-"feed": "jz",
-"polls": 100,
-"first_ts": 1793739497.466726,
-"last_ts": 1793742520.648431,
-"arrivals": 389
-},
-{
-"feed": "l",
-"polls": 100,
-"first_ts": 1793739497.466726,
-"last_ts": 1793742520.648431,
-"arrivals": 548
-},
-{
-"feed": "nqrw",
-"polls": 100,
-"first_ts": 1793739497.466726,
-"last_ts": 1793742520.648431,
-"arrivals": 1688
-},
-{
-"feed": "si",
-"polls": 100,
-"first_ts": 1793739497.466726,
-"last_ts": 1793742520.648431,
-"arrivals": 104
-}
-]
-},
-{
 "ts": 1793742524.7831423,
 "iso": "2026-11-03T16:48:44.777031-05:00",
 "kind": "backfill",
@@ -21623,6 +21490,134 @@
 "elevator_outages:116",
 "nyc_events:2506",
 "news:6",
+"events:24267"
+],
+"failed": {},
+"complex_ids": {
+"grand-central-n": "610",
+"times-sq-s": "611",
+"jay-st-n": "636",
+"4av-9st-fg-n": "608",
+"4av-9st-fg-s": "608",
+"4av-9st-r-n": "608",
+"4av-9st-r-s": "608",
+"14st-8av-ace-n": "618",
+"14st-8av-ace-s": "618",
+"8av-l-n": "618",
+"8av-l-s": "618"
+},
+"skipped": [
+"ticketmaster"
+]
+},
+{
+"ts": 1798403379.3313568,
+"iso": "2026-12-27T15:29:39.331360-05:00",
+"kind": "collect",
+"feeds": [
+"1234567S",
+"ace",
+"bdfm",
+"g",
+"jz",
+"l",
+"nqrw",
+"si"
+],
+"polls": 101,
+"errors": 0,
+"arrivals": 1259,
+"flushed": 206,
+"alerts": 1260,
+"forecast_eval": 452,
+"duration_sec": 3003,
+"written": {
+"2026-12-27": 2778
+},
+"per_feed": [
+{
+"feed": "1234567S",
+"polls": 101,
+"first_ts": 1798400376.6407802,
+"last_ts": 1798403376.6526127,
+"arrivals": 3060
+},
+{
+"feed": "ace",
+"polls": 101,
+"first_ts": 1798400376.6407802,
+"last_ts": 1798403376.6526127,
+"arrivals": 896
+},
+{
+"feed": "bdfm",
+"polls": 101,
+"first_ts": 1798400376.6407802,
+"last_ts": 1798403376.6526127,
+"arrivals": 868
+},
+{
+"feed": "g",
+"polls": 101,
+"first_ts": 1798400376.6407802,
+"last_ts": 1798403376.6526127,
+"arrivals": 302
+},
+{
+"feed": "jz",
+"polls": 101,
+"first_ts": 1798400376.6407802,
+"last_ts": 1798403376.6526127,
+"arrivals": 312
+},
+{
+"feed": "l",
+"polls": 101,
+"first_ts": 1798400376.6407802,
+"last_ts": 1798403376.6526127,
+"arrivals": 678
+},
+{
+"feed": "nqrw",
+"polls": 101,
+"first_ts": 1798400376.6407802,
+"last_ts": 1798403376.6526127,
+"arrivals": 1003
+},
+{
+"feed": "si",
+"polls": 101,
+"first_ts": 1798400376.6407802,
+"last_ts": 1798403376.6526127,
+"arrivals": 73
+}
+]
+},
+{
+"ts": 1798403379.8117337,
+"iso": "2026-12-27T15:29:39.807563-05:00",
+"kind": "backfill",
+"fetched": [],
+"failed": {}
+},
+{
+"ts": 1798403394.130929,
+"iso": "2026-12-27T15:29:54.130933-05:00",
+"kind": "context",
+"ok": [
+"trains_delayed:6198",
+"delay_incidents:8113",
+"major_incidents:1248",
+"customer_journey:1248",
+"stations:496",
+"ridership_hourly:5880",
+"weather_hourly:3405",
+"weather_daily",
+"alerts_archive:53452(+115)",
+"nws_alerts:138",
+"elevator_outages:118",
+"nyc_events:2303",
+"news:5",
 "events:24267"
 ],
 "failed": {},
